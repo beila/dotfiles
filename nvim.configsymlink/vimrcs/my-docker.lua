@@ -1,6 +1,7 @@
 -- Docker: LSP, linter
 -- Tools installed via nix in nvim.nix:
---   dockerfile-language-server-nodejs, docker-compose-language-service, hadolint
+--   dockerfile-language-server-nodejs, docker-compose-language-service
+--   hadolint is optional. nvim-lint.lua uses it only when it is installed.
 
 -- LSP: dockerls
 vim.lsp.config.dockerls = {}

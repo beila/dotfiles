@@ -15,6 +15,11 @@ lint.linters_by_ft = {
     vim = { 'vint' },
 }
 
+-- nvim.nix can omit hadolint when nixpkgs cannot build it. Do not report ENOENT on each Dockerfile save.
+if vim.fn.executable('hadolint') == 0 then
+    lint.linters_by_ft.dockerfile = nil
+end
+
 -- vale (style linter) on every prose filetype — pairs with harper_ls (grammar,
 -- see harper.lua) and built-in :set spell (spelling). Vale parses md/rst/etc
 -- natively via the buffer's extension; gitcommit/mail have no extension so it

@@ -149,7 +149,8 @@ in
     # docker
     dockerfile-language-server          # docker      LSP        my-docker.lua (dockerls)
     docker-compose-language-service    # docker      LSP        my-docker.lua (docker_compose_language_service)
-    hadolint                           # docker      linter     my-docker.lua
+    # hadolint is removed: in nixpkgs from 2026-11-29, language-docker and spdx fail their Cabal bounds.
+    # Add it again when hadolint builds.
 
     # glsl
     glsl_analyzer                      # glsl        LSP        my-glsl.lua
