@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# XSecureLock starts its authproto helper when the password dialog opens.
+# Raise a dark backlight to the minimum so the dialog is visible, then run the real helper.
+set -u
+
+authproto=${XSECURELOCK_RUN_REAL_AUTHPROTO:-$HOME/.local/libexec/xsecurelock/authproto_pam-host}
+brightnessctl_cmd=${XSECURELOCK_RUN_BRIGHTNESSCTL:-brightnessctl}
+min_percent=${XSECURELOCK_RUN_MIN_BRIGHTNESS:-5}
+
+raise_brightness() {
+	local current max
+	IFS=, read -r _ _ current _ max \
+		< <(timeout 1 "$brightnessctl_cmd" -c backlight -m) || return
+	[[ $current =~ ^[0-9]+$ && $max =~ ^[1-9][0-9]*$ ]] || return
+	if ((current * 100 < max * min_percent)); then
+		timeout 1 "$brightnessctl_cmd" -q -c backlight set "$min_percent%"
+	fi
+}
+
+# Standard input and output are the password pipes. Keep them away from brightnessctl.
+# Run it detached, so a slow brightness service cannot delay authentication.
+(raise_brightness </dev/null >/dev/null 2>&1 &)
+exec "$authproto"

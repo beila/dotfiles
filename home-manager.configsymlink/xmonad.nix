@@ -44,6 +44,7 @@ in
         "PATH=${
           lib.makeBinPath [
             pkgs.bash
+            pkgs.brightnessctl
             pkgs.coreutils
             pkgs.util-linux
             pkgs.xset

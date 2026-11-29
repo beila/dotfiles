@@ -10,6 +10,7 @@ if [[ -z ${XSECURELOCK_RUN_COMMAND:-} && -x $installed_locker ]]; then
 fi
 wallpaper_cmd=${XSECURELOCK_RUN_WALLPAPER:-$HOME/.dotfiles/xwindow/bin/lockscreen-wallpaper}
 authproto=${XSECURELOCK_RUN_AUTHPROTO:-$HOME/.local/libexec/xsecurelock/authproto_pam-host}
+authproto_wrapper=${XSECURELOCK_RUN_AUTHPROTO_WRAPPER:-$HOME/.dotfiles/xwindow/bin/xsecurelock-authproto}
 lock_file=${XSECURELOCK_RUN_LOCK_FILE:-${XDG_RUNTIME_DIR:-/tmp}/xsecurelock-run.lock}
 
 publish_state() {
@@ -42,6 +43,11 @@ trap 'exit 1' HUP INT TERM
 
 export XSECURELOCK_USERNAME="$username"
 export XSECURELOCK_AUTHPROTO="$authproto"
+# The wrapper only makes the dialog visible. Without it, unlock must still work.
+if [[ -x $authproto_wrapper ]]; then
+	export XSECURELOCK_RUN_REAL_AUTHPROTO="$authproto"
+	export XSECURELOCK_AUTHPROTO="$authproto_wrapper"
+fi
 export XSECURELOCK_SAVER=saver_mpv
 export XSECURELOCK_LIST_VIDEOS_COMMAND="$wallpaper_cmd"
 # Limit the wallpaper lookup so a stalled settings service cannot delay locking.

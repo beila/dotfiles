@@ -15,6 +15,8 @@ xmonad is the window manager. `xwindow/xmonad.symlink/xmonad.hs` is symlinked to
 `bash xwindow/test_lock_screen.sh`, `bash xwindow/test_xsecurelock_run.sh`,
 and `bash xwindow/test_screen_locker_daemon.sh` cover manual lock routing,
 post-grab state publication, fail-open behavior, and idle-lock coordination.
+`bash xwindow/test_xsecurelock_authproto.sh` covers the password-dialog
+brightness minimum, password-pipe isolation, and brightness failures.
 `bash xwindow/test_xsecurelock_appearance.sh /path/to/xsecurelock` verifies
 dialog placement, wallpaper blending, opaque text, image fallback, and
 password handling in a separate Xephyr display.
@@ -102,6 +104,18 @@ Shared workspace, scratchpad, Ghostty-class, and focus-color identifiers live in
   the wallpaper at lock startup; the next lock uses any updated image.
   Wallpaper lookup has a one-second timeout, so a stalled settings service
   cannot block the lock.
+- **Password dialog brightness**: XSecureLock starts its authproto helper when
+  the password dialog opens. `xsecurelock-run` therefore sets
+  `XSECURELOCK_AUTHPROTO` to `xsecurelock-authproto` and passes the real PAM
+  helper in `XSECURELOCK_RUN_REAL_AUTHPROTO`. The wrapper raises the
+  `backlight` device to 5% when it is lower, then execs the PAM helper. It does
+  not dim a brighter screen or restore the earlier value after the dialog closes.
+  The brightness job runs detached with its standard streams on `/dev/null`,
+  because the helper's standard input and output carry the password protocol.
+  Each `brightnessctl` call has a one-second timeout, and a failure only skips
+  the change. When the wrapper is not executable, the runner uses the PAM
+  helper directly. `screen-locker.service` includes `brightnessctl` in its PATH.
+  External monitors have no `backlight` device and are not changed.
 
 ## Window title tag (`windowTags`)
 
