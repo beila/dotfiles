@@ -11,7 +11,7 @@ Copied to `/etc/keyd/` by `home-manager.configsymlink/system-deps.sh`. Reload wi
   - Super tap → prog1 (Albert)
   - Alt_L tap → prog2 (ghostty scratchpad 1)
   - Alt_R tap → prog3 (ghostty scratchpad 2)
-  - Hold left or right Alt alone for at least 150 milliseconds and release it to emit F17 or F18. XMonad receives `XF86Launch8` or `XF86Launch9` and focuses that side's zmx picker. Using Alt with another keyboard key suppresses the picker action.
+  - Holding left or right Alt alone for 150 milliseconds emits F17 or F18 once. XMonad receives `XF86Launch8` or `XF86Launch9` and sends `Ctrl+\` to that side's Ghostty. The empty `zmxhold` layer lets the picker receive normal input until Alt is released. A chord started before the threshold uses Alt as a modifier.
   - Ctrl_R tap → apostrophe
   - Pause / ScrollLock / PrtSc → volume keys
   - keyd v2.6.0 maps prog1/2/3 to f21/f22/f23 (evdev 191/192/193)

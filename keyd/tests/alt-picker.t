@@ -1,7 +1,8 @@
 leftalt down
-1200ms
+151ms
 x down
 x up
+1200ms
 leftalt up
 rightalt down
 1200ms
