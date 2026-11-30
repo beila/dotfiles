@@ -11,14 +11,17 @@ Copied to `/etc/keyd/` by `home-manager.configsymlink/system-deps.sh`. Reload wi
   - Super tap → prog1 (Albert)
   - Alt_L tap → prog2 (ghostty scratchpad 1)
   - Alt_R tap → prog3 (ghostty scratchpad 2)
+  - Hold left or right Alt alone for at least 150 milliseconds and release it to emit F17 or F18. XMonad receives `XF86Launch8` or `XF86Launch9` and focuses that side's zmx picker. Using Alt with another keyboard key suppresses the picker action.
   - Ctrl_R tap → apostrophe
   - Pause / ScrollLock / PrtSc → volume keys
   - keyd v2.6.0 maps prog1/2/3 to f21/f22/f23 (evdev 191/192/193)
   - `[meta]` block: Super+C / Super+V → universal copy/paste (see below)
 - `default.conf` — all keyboards except device-specific, includes `common`.
 - `kinesis.conf` — Kinesis Advantage2 (`29ea:0102`), Mac-mode key swaps, includes `common`.
-  - The End and PgDn thumb keys keep their short Alt taps. A solitary hold of at least 150 milliseconds emits F17 or F18 on release. XMonad receives `XF86Launch8` or `XF86Launch9` and focuses the corresponding zmx picker. Using Alt with another keyboard key suppresses the hold action.
+  - The End and PgDn thumb keys use the shared left and right Alt bindings.
 - `thinkpad.conf` — ThinkPad (`0001:0001:09b4e68d`); includes `common`. Copilot key handling is **shelved** (see "Copilot key" below) — the file only suppresses the stray F23.
+
+Run `test-io keyd/default.conf keyd/tests/alt-picker.t` from the dotfiles root to check ordinary Alt holds. The keyd source builds `bin/test-io` with `make test-io`.
 
 ## Universal copy/paste
 

@@ -155,7 +155,7 @@ These application-specific rules live in `xmonad.symlink/lib/XMonadConfig/Window
 - Super tap → `xwindow/bin/albert-toggle`, which toggles Albert or starts and shows it if its process has exited
 - Alt_L tap → ghostty scratchpad 1 (adaptive half-screen)
 - Alt_R tap → ghostty scratchpad 2 (adaptive half-screen)
-- On the Kinesis, hold and release the left or right Alt thumb key to bring forward that side's Ghostty and open its zmx picker. A missing scratchpad starts in its picker. An existing picker retains its query and selection.
+- Hold left or right Alt alone for at least 150 milliseconds and release it to bring forward that side's Ghostty and open its zmx picker. On the Kinesis, use the End or PgDn thumb key. A missing scratchpad starts in its picker. An existing picker retains its query and selection.
 - Volume keys → `volume-osd`
 - Brightness keys → `brightness-osd` (5% steps ≤20%, 10% above)
 - Super+VolumeUp → `cycle-audio-output`
