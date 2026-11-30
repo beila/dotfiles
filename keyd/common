@@ -22,10 +22,10 @@ capslock = overloadt2(control, esc, 150)
 # Super: hold → Super, tap → prog1 (XF86Launch1, albert via xmonad)
 leftmeta = overloadt2(meta, prog1, 150)
 
-# A tap toggles the Ghostty window on that side. A longer press opens its picker on release.
-# Another key uses Alt as a modifier and cancels the picker action.
-leftalt = timeout(overloadt2(alt, prog2, 150), 150, overload(alt, f17))
-rightalt = timeout(overloadt2(alt, prog3, 150), 150, overload(alt, f18))
+# A tap toggles the Ghostty window. An early chord uses Alt as a modifier.
+# A solitary hold sends the session shortcut once so the same press cannot undo it.
+leftalt = timeout(overloadt2(alt, prog2, 150), 150, layerm(zmxhold, f17))
+rightalt = timeout(overloadt2(alt, prog3, 150), 150, layerm(zmxhold, f18))
 
 # Right Control: hold → Control, tap → apostrophe
 rightcontrol = overloadt2(control, apostrophe, 150)
@@ -34,6 +34,9 @@ rightcontrol = overloadt2(control, apostrophe, 150)
 pause = volumeup
 scrolllock = volumedown
 sysrq = mute
+
+# Leave this layer empty so the picker can receive normal input while Alt remains down.
+[zmxhold]
 
 [alt]
 pause = brightnessup

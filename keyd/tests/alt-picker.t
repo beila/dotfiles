@@ -1,19 +1,33 @@
 leftalt down
-300ms
+1200ms
+x down
+x up
 leftalt up
 rightalt down
-300ms
+1200ms
+x down
+x up
+rightalt up
+leftalt down
+100ms
+x down
+x up
+leftalt up
+rightalt down
+100ms
 rightalt up
 
-leftalt down
-leftcontrol down
-leftalt up
-leftcontrol up
 f17 down
 f17 up
-leftalt down
-leftcontrol down
-leftalt up
-leftcontrol up
+x down
+x up
 f18 down
 f18 up
+x down
+x up
+leftalt down
+x down
+x up
+leftalt up
+f23 down
+f23 up
