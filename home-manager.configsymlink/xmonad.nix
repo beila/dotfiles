@@ -25,6 +25,10 @@ in
   };
 
   home.packages = [
+    (pkgs.writers.writePython3Bin "zmx-scratchpad-picker" {
+      libraries = [ pkgs.python3Packages.xlib ];
+      flakeIgnore = [ "E501" ];
+    } (builtins.readFile ../xwindow/bin/zmx-scratchpad-picker.py))
     pkgs.xfce4-panel
     pkgs.xfconf
     pkgs.xss-lock

@@ -486,6 +486,9 @@ check "picker reselects previous session after attach returns" "load:pos(1)" \
 check "picker keeps previous session in title property" \
     "-id 123 -f _ZMX_SESSION 8u -set _ZMX_SESSION previous" \
     "$(tail -n 1 "$XPROP_CALLS")"
+check "selector marks the attached client before opening the picker again" \
+    "picker attached picker" \
+    "$(awk '/_ZMX_SELECT_MODE/ {print $NF}' "$XPROP_CALLS" | paste -sd ' ')"
 restore_attach=no
 rg -q '^attach previous .*/zmx-restore .*/zmx-restore\.' \
     "$FAKE_ROOT/attach.calls" && restore_attach=yes

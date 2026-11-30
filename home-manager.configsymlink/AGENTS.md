@@ -84,6 +84,8 @@ picom compositor for focused-window glow. xrender backend (no GL/nixGL needed), 
 
 ## xmonad.nix
 
+The module installs `zmx-scratchpad-picker` with Python Xlib for the Kinesis Alt hold bindings in XMonad.
+
 xmonad + contrib via nix 0.18, xfce4-panel + xfconf, and the xfconf DBus
 activation hook. It installs `xss-lock` and an XSecureLock build whose
 `saver_mpv` helper embeds the Nix `mpv` path. An appearance patch adds monitor

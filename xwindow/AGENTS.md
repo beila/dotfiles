@@ -155,6 +155,7 @@ These application-specific rules live in `xmonad.symlink/lib/XMonadConfig/Window
 - Super tap → `xwindow/bin/albert-toggle`, which toggles Albert or starts and shows it if its process has exited
 - Alt_L tap → ghostty scratchpad 1 (adaptive half-screen)
 - Alt_R tap → ghostty scratchpad 2 (adaptive half-screen)
+- On the Kinesis, hold and release the left or right Alt thumb key to bring forward that side's Ghostty and open its zmx picker. A missing scratchpad starts in its picker. An existing picker retains its query and selection.
 - Volume keys → `volume-osd`
 - Brightness keys → `brightness-osd` (5% steps ≤20%, 10% above)
 - Super+VolumeUp → `cycle-audio-output`
@@ -301,6 +302,7 @@ The restored Cinzel Decorative MW vector is `osd/assets/mw.svg`, painted in LEGO
 ## Scratchpad system
 
 - Two independent ghostty instances (scratchpad1, scratchpad2), each running `zmx-select` with no initial query. Each window opens the same session picker and can independently attach to, create, detach from, and switch among zmx sessions.
+- For an Alt hold, `openScratchpadPicker` resolves the scratchpad by its X11 instance and shows or focuses it. `zmx-scratchpad-picker` checks input focus and `_ZMX_SELECT_MODE` before sending the client's `Ctrl+\` shortcut with XTEST. The focus check and key events share an X server grab. Older selectors use their existing session property and picker title.
 - `scratchpadToggle`: per-scratchpad (left-alt → ghostty1, right-alt → ghostty2); behavior branches on whether the window is fullscreen. Fullscreen is detected from xmonad's **float map** (`W.floating` entry == `RationalRect 0 0 1 1`, what `doFullFloat` sets), **not** the `_NET_WM_STATE_FULLSCREEN` atom — exiting fullscreen runs `doSink`, which leaves that atom stale on a now-tiled window:
   - **Fullscreen** — stuck in its own workspace, never hidden: focused → `toggleWS' ["NSP"]` jumps back to the previously viewed workspace (pressing again returns, toggling between the two); parked elsewhere → jump to its workspace and focus, preserving fullscreen.
   - **Not fullscreen** (half-screen float) — classic per-window show/hide: focused → hide to NSP; visible on another screen → focus; hidden → bring to current workspace + float + focus.

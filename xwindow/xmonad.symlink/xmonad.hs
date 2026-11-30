@@ -22,6 +22,7 @@ import XMonad.Layout.LayoutModifier (ModifiedLayout)
 import XMonad.Layout.NoBorders (SmartBorder, smartBorders)
 import XMonad.Util.EZConfig (additionalKeys, removeKeys)
 import XMonad.Util.NamedScratchpad
+import XMonad.Util.Run (safeSpawn)
 
 import Graphics.X11.ExtraTypes.XF86
 import qualified Graphics.X11.Xrandr as RR
@@ -150,6 +151,18 @@ scratchpadDefinition slot =
 scratchpadQuery :: C.ScratchpadSlot -> Query Bool
 scratchpadQuery slot = appName =? C.scratchpadInstance slot
 
+scratchpadWindow :: C.ScratchpadSlot -> WindowSet -> X (Maybe Window)
+scratchpadWindow slot ws = listToMaybe <$> filterM (runQuery (scratchpadQuery slot)) (W.allWindows ws)
+
+openScratchpadPicker :: C.ScratchpadSlot -> X ()
+openScratchpadPicker slot = withWindowSet $ \ws -> do
+    target <- scratchpadWindow slot ws
+    case target of
+        Nothing -> namedScratchpadAction myScratchpads (C.scratchpadName slot)
+        Just window -> do
+            when (W.peek ws /= Just window) $ scratchpadToggle slot
+            safeSpawn "zmx-scratchpad-picker" [show window]
+
 -- Float scratchpad as half the screen, adapting to orientation
 adaptiveFloat :: Bool -> ManageHook
 adaptiveFloat isLeftOrTop = do
@@ -174,13 +187,11 @@ scratchpadToggle slot = withWindowSet $ \ws -> do
     let name = C.scratchpadName slot
     let isSP = runQuery (scratchpadQuery slot)
     let isLeftOrTop = C.isLeadingScratchpad slot
-    let allWins = W.allWindows ws
-    spWins <- filterM isSP allWins
+    target <- scratchpadWindow slot ws
     focusedMatches <- case W.peek ws of
         Just w -> isSP w
         Nothing -> return False
-    let target = listToMaybe spWins
-        visibleWins = concatMap (W.integrate' . W.stack . W.workspace) (W.current ws : W.visible ws)
+    let visibleWins = concatMap (W.integrate' . W.stack . W.workspace) (W.current ws : W.visible ws)
         context = do
             scratchpad <- target
             return
@@ -387,6 +398,8 @@ myKeys =
     , ((0, xF86XK_TouchpadToggle), spawn "$HOME/.dotfiles/xwindow/bin/albert-toggle") -- Super tap via keyd (prog1 = f21)
     , ((0, xF86XK_TouchpadOn), scratchpadToggle C.PrimaryScratchpad) -- Alt_L tap via keyd (prog2 = f22)
     , ((0, xF86XK_TouchpadOff), scratchpadToggle C.SecondaryScratchpad) -- Alt_R tap via keyd (prog3 = f23)
+    , ((0, xF86XK_Launch8), openScratchpadPicker C.PrimaryScratchpad)
+    , ((0, xF86XK_Launch9), openScratchpadPicker C.SecondaryScratchpad)
     , ((0, xF86XK_AudioRaiseVolume), spawn "$HOME/.dotfiles/xwindow/bin/volume-osd up")
     , ((0, xF86XK_AudioLowerVolume), spawn "$HOME/.dotfiles/xwindow/bin/volume-osd down")
     , ((0, xF86XK_AudioMute), spawn "$HOME/.dotfiles/xwindow/bin/volume-osd toggle")

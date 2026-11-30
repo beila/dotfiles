@@ -16,6 +16,7 @@ See each file for detailed comments and layout diagrams.
 - prog1/f21/XF86TouchpadToggle (Super tap) → Albert toggle
 - prog2/f22/XF86TouchpadOn (Alt_L tap) → ghostty scratchpad 1
 - prog3/f23/XF86TouchpadOff (Alt_R tap) → ghostty scratchpad 2
+- On the Kinesis, hold either Alt thumb key alone for at least 150 milliseconds and release it to open that side's zmx picker. The left key is labeled End and the right key is labeled PgDn.
 - Note: keyd v2.6.0 maps prog1/2/3 to f21/f22/f23 (evdev 191/192/193), not KEY_PROG1/2/3
 - VolumeUp/Down/Mute → volume-osd
 - BrightnessUp/Down → brightness-osd

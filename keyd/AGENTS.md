@@ -17,6 +17,7 @@ Copied to `/etc/keyd/` by `home-manager.configsymlink/system-deps.sh`. Reload wi
   - `[meta]` block: Super+C / Super+V → universal copy/paste (see below)
 - `default.conf` — all keyboards except device-specific, includes `common`.
 - `kinesis.conf` — Kinesis Advantage2 (`29ea:0102`), Mac-mode key swaps, includes `common`.
+  - The End and PgDn thumb keys keep their short Alt taps. A solitary hold of at least 150 milliseconds emits F17 or F18 on release. XMonad receives `XF86Launch8` or `XF86Launch9` and focuses the corresponding zmx picker. Using Alt with another keyboard key suppresses the hold action.
 - `thinkpad.conf` — ThinkPad (`0001:0001:09b4e68d`); includes `common`. Copilot key handling is **shelved** (see "Copilot key" below) — the file only suppresses the stray F23.
 
 ## Universal copy/paste
