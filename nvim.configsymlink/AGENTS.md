@@ -39,6 +39,11 @@ Mason installs DAP tools. `mason-lspconfig` has `automatic_enable = false`; only
 
 Languages: my-awk, my-bash (bash/sh only — no zsh LSP), my-cmake, my-cpp, my-css, my-docker, my-glsl, my-haskell, my-html, my-java, my-jinja, my-js (js/ts), my-json, my-just, my-kotlin, my-lua, my-markdown, my-nim, my-nix, my-python, my-rust (rustaceanvim, not vim.lsp.config), my-sql, my-text, my-toml, my-vim, my-xml, my-yaml.
 
+HLS uses the project root detected by `nvim-lspconfig`. For standalone Haskell
+files, it uses the file's directory so imports of sibling modules resolve when
+Neovide restores a session from another directory. `test_haskell_root.lua`
+checks the import hint with HLS and verifies Cabal project detection.
+
 Tool sources are nix (`home-manager.configsymlink/nvim.nix`) except **rust-analyzer**, which is configured from `work-dotfiles/`. nixd is installed through a small Home Manager wrapper that sets `NIX_PATH` to the same pinned nixpkgs revision; this prevents its package-evaluation helper from exiting on flake-only systems. `my-nix.lua` sends `vim.empty_dict()` because a plain empty Lua table is encoded as JSON `[]`, which nixd rejects.
 
 `lua/lsp-project-env.lua` wraps project-aware LSPs with the nearest ancestor
