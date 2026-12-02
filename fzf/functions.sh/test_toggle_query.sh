@@ -121,7 +121,7 @@ out=$(capture _jb)
 assert_not "no args: no --query" "--query" "$out"
 assert_not "no args: no result:pos" "result:pos" "$out"
 out=$(capture _jb "3" "myquery")
-assert "with query: --query" "--query myquery" "$out"
+assert "with query: --query" "--query=myquery" "$out"
 assert "with pos: result:pos(4)" "result:pos(4)" "$out"
 assert "become passes {n} {q}" "{n} {q}" "$out"
 
@@ -129,7 +129,7 @@ echo "_jbb:"
 out=$(capture _jbb)
 assert_not "no args: no --query" "--query" "$out"
 out=$(capture _jbb "3" "myquery")
-assert "with query: --query" "--query myquery" "$out"
+assert "with query: --query" "--query=myquery" "$out"
 assert "with pos: result:pos(4)" "result:pos(4)" "$out"
 assert "become passes {n} {q}" "{n} {q}" "$out"
 

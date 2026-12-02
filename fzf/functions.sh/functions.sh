@@ -199,14 +199,12 @@ _jb() {
   # prefix them with the parent bookmark name so they become "nix@hj ..."
   JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet bookmark list --color=always 2>/dev/null |
     awk '{if(/^ /){gsub(/^ +/,""); $1=parent $1} else {parent=$1; gsub(/:$/,"",parent); gsub(/\033\[[0-9;]*m/,"",parent)} print}' |
-    fzf_down --ansi --multi --preview-window right:70% \
+    fzf_down --ansi --multi --delimiter=':?[[:space:]]+|:$' --accept-nth=1 --preview-window right:70% \
       --header '☐ workspaces (ctrl-b) · ☐ remotes (ctrl-r)' \
-      "${pos_bind[@]}" ${2:+--query "$2"} \
-      --bind "ctrl-b:become(zsh -c 'source $_fzf_functions_sh; _jbb {n} {q}')" \
-      --bind "ctrl-r:become(zsh -c 'source $_fzf_functions_sh; _jbr {n} {q}')" \
-      --preview 'name=$(awk "{gsub(/:$/,\"\",\$1); gsub(/\033\[[0-9;]*m/,\"\",\$1); print \$1}" <<< {})
-        JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet log --color=always -r "unique_boundary($name, bookmarks() | remote_bookmarks())"' |
-    awk '{gsub(/:$/,"",$1); gsub(/\033\[[0-9;]*m/,"",$1); print $1}'
+      "${pos_bind[@]}" ${2:+--query="$2"} \
+      --bind "ctrl-b:become(zsh -c 'source \"\$0\"; _jbb \"\$@\"' ${(q)_fzf_functions_sh} {n} {q})" \
+      --bind "ctrl-r:become(zsh -c 'source \"\$0\"; _jbr \"\$@\"' ${(q)_fzf_functions_sh} {n} {q})" \
+      --preview 'name={1}; JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet log --color=always -r "unique_boundary($name, bookmarks() | remote_bookmarks())"'
 }
 
 # _jb with --all-remotes: every tracked + untracked remote bookmark, even
@@ -218,14 +216,12 @@ _jbr() {
   [[ -n "${1:-}" ]] && pos_bind=(--bind "result:pos($(($1+1)))+unbind(result)")
   JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet bookmark list --all-remotes --color=always 2>/dev/null |
     awk '{if(/^ /){gsub(/^ +/,""); $1=parent $1} else {parent=$1; gsub(/:$/,"",parent); gsub(/\033\[[0-9;]*m/,"",parent)} print}' |
-    fzf_down --ansi --multi --preview-window right:70% \
+    fzf_down --ansi --multi --delimiter=':?[[:space:]]+|:$' --accept-nth=1 --preview-window right:70% \
       --header '☐ workspaces (ctrl-b) · ☑ remotes (ctrl-r)' \
-      "${pos_bind[@]}" ${2:+--query "$2"} \
-      --bind "ctrl-b:become(zsh -c 'source $_fzf_functions_sh; _jbb {n} {q}')" \
-      --bind "ctrl-r:become(zsh -c 'source $_fzf_functions_sh; _jb {n} {q}')" \
-      --preview 'name=$(awk "{gsub(/:$/,\"\",\$1); gsub(/\033\[[0-9;]*m/,\"\",\$1); print \$1}" <<< {})
-        JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet log --color=always -r "unique_boundary($name, bookmarks() | remote_bookmarks())"' |
-    awk '{gsub(/:$/,"",$1); gsub(/\033\[[0-9;]*m/,"",$1); print $1}'
+      "${pos_bind[@]}" ${2:+--query="$2"} \
+      --bind "ctrl-b:become(zsh -c 'source \"\$0\"; _jbb \"\$@\"' ${(q)_fzf_functions_sh} {n} {q})" \
+      --bind "ctrl-r:become(zsh -c 'source \"\$0\"; _jb \"\$@\"' ${(q)_fzf_functions_sh} {n} {q})" \
+      --preview 'name={1}; JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet log --color=always -r "unique_boundary($name, bookmarks() | remote_bookmarks())"'
 }
 
 _git_b() {
@@ -244,15 +240,17 @@ _gb() { local -x JJ_FZF_OPERATION=; if is_in_jj_repo; then _jb; elif is_in_git_r
 _jbb() {
   local -x JJ_FZF_OPERATION=${JJ_FZF_OPERATION:-}
   _jj_pin_operation || return
-  local pos_bind=()
+  local display_template pos_bind=()
   [[ -n "${1:-}" ]] && pos_bind=(--bind "result:pos($(($1+1)))+unbind(result)")
-  JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet workspace list --color=always 2>/dev/null |
-    fzf_down --ansi --multi --preview-window right:70% \
+  display_template=$(JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet config get templates.workspace_list) || return
+  # Use the raw workspace name for selection. jj quotes the symbol in the display.
+  JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet workspace list --color=always \
+    -T 'target.commit_id() ++ "\t" ++ name.substr(0) ++ "\t" ++ ('"$display_template"')' 2>/dev/null |
+    fzf_down --ansi --multi --delimiter='\t' --with-nth=3.. --accept-nth=2 --preview-window right:70% \
       --header '☑ workspaces (ctrl-b)' \
-      "${pos_bind[@]}" ${2:+--query "$2"} \
-      --bind "ctrl-b:become(zsh -c 'source $_fzf_functions_sh; _jb {n} {q}')" \
-      --preview 'JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet log --color=always -r "::($(awk "{print \$2}" <<< {}))"' |
-    cut -d: -f1
+      "${pos_bind[@]}" ${2:+--query="$2"} \
+      --bind "ctrl-b:become(zsh -c 'source \"\$0\"; _jb \"\$@\"' ${(q)_fzf_functions_sh} {n} {q})" \
+      --preview 'JJ_SERIALIZED_READ_ONLY=1 jj --at-operation "$JJ_FZF_OPERATION" --quiet log --color=always -r ::{1}'
 }
 
 _git_bb() {
