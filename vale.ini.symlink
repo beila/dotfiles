@@ -1,4 +1,3 @@
-StylesPath = .vale/styles
 MinAlertLevel = suggestion
 
 [*]
