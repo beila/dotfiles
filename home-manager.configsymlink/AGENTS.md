@@ -80,6 +80,8 @@ The `clang-tools` package is installed through a small `symlinkJoin` wrapper pac
 
 ## picom.nix
 
+Picom uses VSync so XRender presents frames through the X Present extension. Direct drawing can overwrite part of XSecureLock's wallpaper when a notification appears or closes. The affected rectangle then shows the locker's “INCOMPATIBLE COMPOSITOR, PLEASE FIX!” pattern.
+
 picom compositor for focused-window glow. xrender backend (no GL/nixGL needed), shadow-only. Focused window gets a centred `#F8BB3D` glow (radius 14, full opacity, offset = −radius); unfocused/docks/notifications/dzen excluded via `shadowExclude`. `use-ewmh-active-win = true` reads `_NET_ACTIVE_WINDOW` for correct multi-monitor focus detection. Paired with xmonad's `raiseFocused` logHook (which raises the focused window in X stacking order so the glow paints above tiled neighbors). See `xwindow/AGENTS.md`.
 
 ## xmonad.nix

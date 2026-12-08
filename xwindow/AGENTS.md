@@ -86,6 +86,10 @@ Shared workspace, scratchpad, Ghostty-class, and focus-color identifiers live in
   after XSecureLock exits. A failed grab therefore leaves the desktop visibly
   unlocked and never publishes a false locked state. A runtime `flock` blocks
   concurrent locker instances.
+- **Notification repaints while locked**. Picom uses VSync to keep repaints
+  behind XSecureLock's wallpaper. With VSync off, dismissing a notification
+  can leave the locker's black-and-white backup cover visible in that area.
+  Home Manager sets `services.picom.vSync` in `picom.nix`.
 - **Lock wallpaper**: XSecureLock uses its `saver_mpv` helper. The helper reads
   the image path selected by `random-lockscreen` through
   `lockscreen-wallpaper`. The package override embeds the exact Nix `mpv` path.

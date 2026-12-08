@@ -20,6 +20,8 @@
   services.picom = {
     enable = true;
     backend = "xrender";
+    # Present frames without painting over XSecureLock when a notification changes.
+    vSync = true;
     shadow = true;
     # Full opacity: the gaussian edge already sits at ~50% of peak, so
     # anything below 1.0 makes the glow start visibly dimmer than the
