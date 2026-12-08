@@ -224,6 +224,10 @@ sleep 0.2
 assert_focused "$FIREFOX_WINDOW" "Firefox client"
 assert_above "$DOCK_WINDOW" "$FIREFOX_WINDOW" "Firefox exclusion"
 
+xdotool mousemove --window "$NORMAL_WINDOW" 20 20
+sleep 0.2
+assert_focused "$NORMAL_WINDOW" "client to move to the meeting workspace"
+xdotool key super+shift+8
 xdotool key super+8
 sleep 0.2
 "$BUILD_DIR/xmonad-test-client" normal xmonad-zoom-focus-anchor >/dev/null 2>&1 &
@@ -274,5 +278,19 @@ xdotool windowunmap "$LOCK_SCREEN_WINDOW"
 xdotool windowmap --sync "$LOCK_SCREEN_WINDOW"
 sleep 0.2
 assert_above "$OSD_WINDOW" "$LOCK_SCREEN_WINDOW" "locked MapNotify generic OSD raise"
+
+xdotool mousemove --window "$NORMAL_WINDOW" 20 20
+sleep 0.2
+assert_focused "$NORMAL_WINDOW" "focus change behind the lock screen"
+assert_above "$LOCK_SCREEN_WINDOW" "$NORMAL_WINDOW" "lock screen above the focused client"
+assert_above "$LOCK_SCREEN_WINDOW" "$ZOOM_JOIN_WINDOW" "lock screen above the floating client"
+
+xprop -root -f _XMONAD_SCREEN_LOCKED 32c -set _XMONAD_SCREEN_LOCKED 0
+xdotool mousemove --window "$ZOOM_ANCHOR_WINDOW" 20 20
+sleep 0.2
+xdotool mousemove --window "$NORMAL_WINDOW" 20 20
+sleep 0.2
+assert_focused "$NORMAL_WINDOW" "focus change after unlock"
+assert_above "$NORMAL_WINDOW" "$LOCK_SCREEN_WINDOW" "focus raise after unlock"
 
 echo "PASS: dock, Ghostty title tags, focus restacking, Zoom focus, and lock-screen OSD rules"

@@ -104,15 +104,17 @@ raiseFocused :: X ()
 raiseFocused = withFocused $ \window -> do
     LastFocused previous <- XS.get
     when (window /= previous) $ do
-        XS.put (LastFocused window)
-        floats <- gets (W.floating . windowset)
-        isFirefox <- runQuery (className =? "firefox") window
-        when (Stacking.shouldRaiseFocused (M.member window floats) isFirefox) $ do
-            withDisplay $ \display -> io $ do
-                raiseWindow display window
-                mapM_ (raiseWindow display) (M.keys floats)
-            isMouseFocused <- asks mouseFocused
-            unless isMouseFocused $ clearEvents enterWindowMask
+        locked <- screenLocked
+        unless locked $ do
+            XS.put (LastFocused window)
+            floats <- gets (W.floating . windowset)
+            isFirefox <- runQuery (className =? "firefox") window
+            when (Stacking.shouldRaiseFocused (M.member window floats) isFirefox) $ do
+                withDisplay $ \display -> io $ do
+                    raiseWindow display window
+                    mapM_ (raiseWindow display) (M.keys floats)
+                isMouseFocused <- asks mouseFocused
+                unless isMouseFocused $ clearEvents enterWindowMask
 
 isOsdIdentity :: String -> String -> Bool
 isOsdIdentity _resourceName resourceClass = resourceClass == "osd"
