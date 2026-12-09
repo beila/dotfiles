@@ -9,9 +9,19 @@ let
   path = lib.concatStringsSep ":" (
     [ (lib.makeBinPath [ pkgs.ccache pkgs.trash-cli ]) ] ++ schedule.pathExtra ++ [ "/usr/bin" "/bin" ]
   );
-  watch = pkgs.writeShellScript "disk-cleanup-watch" ''
+  check = pkgs.writeShellScript "disk-cleanup-check" ''
     export PATH=${lib.escapeShellArg path}
-    exec ${pkgs.python3}/bin/python3 "$HOME/.dotfiles/bin/disk-cleanup" ${lib.escapeShellArgs args} --watch "$@"
+    export DOTFILES_ROOT="$HOME/.dotfiles"
+    if DISK_CLEANUP_SCHEDULED=1 ${pkgs.python3}/bin/python3 "$DOTFILES_ROOT/bin/disk-cleanup" --check ${lib.escapeShellArgs args}; then
+      exit 0
+    else
+      rc=$?
+    fi
+    # The cleaner uses EX_TEMPFAIL after it reports an error.
+    if [ "$rc" -eq 75 ]; then exit 1; fi
+    LOG_TAG=disk-cleanup LOG_NOTIFY_KEY="launch $HOSTNAME $rc" \
+      "$DOTFILES_ROOT/script/logger/bin/dlog" ERROR "Scheduled disk check exited with status $rc before reporting a result."
+    exit "$rc"
   '';
 in
 {
@@ -38,27 +48,12 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable (lib.mkMerge [
-    (lib.mkIf (schedule.backend == "systemd") {
-      systemd.user.services.disk-cleanup-watch = {
-        Unit = {
-          Description = "Monitor free space for disk cleanup";
-          X-Restart-Triggers = [ (builtins.hashFile "sha256" ../bin/disk-cleanup) ];
-        };
-        Service = {
-          ExecStart = "${watch}";
-          Restart = "on-failure";
-          RestartSec = 5;
-        };
-        Install.WantedBy = [ "default.target" ];
-      };
-    })
-    (lib.mkIf (schedule.backend == "cron") {
-      dotfiles.schedule.jobs.disk-cleanup-watch = {
-        description = "Monitor free space for one minute";
-        command = "${watch} 60";
-        schedule = { cron = "* * * * *"; systemd = "*:*"; };
-      };
-    })
-  ]);
+  config = lib.mkIf cfg.enable {
+    dotfiles.schedule.jobs.disk-cleanup = {
+      description = "Check disk space for automatic recovery";
+      command = "${check}";
+      schedule = { cron = "*/2 * * * *"; systemd = "*:0/2"; };
+      accuracySec = 1;
+    };
+  };
 }

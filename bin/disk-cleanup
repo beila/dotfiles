@@ -11,35 +11,59 @@ import stat
 import subprocess
 import sys
 import syslog
+import tempfile
 import time
 from contextlib import contextmanager
 from functools import partial
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
 
 
 GIB = 1024 ** 3
+CHECK_SECONDS = 120
+WRITE_TOLERANCE = 64 * 1024 ** 2
 DOTFILES = Path(__file__).resolve().parents[1]
 
 
-def report(message):
-    print(message, flush=True)
-    syslog.syslog(syslog.LOG_NOTICE, message)
-
-
-def query(*command, timeout=15):
+def report(message, *, error=False, key=None):
+    syslog.syslog(syslog.LOG_ERR if error else syslog.LOG_NOTICE, message)
+    if not error:
+        print(message, flush=True)
+        return
+    env = dict(os.environ, DOTFILES_ROOT=str(DOTFILES), LOG_TAG="disk-cleanup")
+    if key is not None:
+        env["LOG_NOTIFY_KEY"] = f"{env.get('LOG_MACHINE_NAME') or os.uname().nodename}\n{key}"
+    if not sys.stderr.isatty():
+        print(message, file=sys.stderr, flush=True)
     try:
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                check=False, timeout=timeout)
+        subprocess.run([DOTFILES / "script/logger/bin/dlog", "ERROR", message], env=env, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"disk-cleanup: {message}\nCannot write the shared log: {exc}", file=sys.stderr)
+
+
+def query(*command, timeout=15, required=False):
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE if required else subprocess.DEVNULL,
+                                check=required, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as error:
+        if required:
+            raise
         report(f"Cannot query {command[0]}: {error}")
         return ""
     return os.fsdecode(result.stdout).removesuffix("\n") if result.returncode == 0 else ""
 
 
 def run(*command, **env):
-    subprocess.run(command, check=True, stdin=subprocess.DEVNULL,
-                   env={**os.environ, **env})
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          text=True, errors="replace", env={**os.environ, **env}) as process:
+        last_error = ""
+        for line in process.stderr:
+            sys.stderr.write(line)
+            if line.strip():
+                last_error = line.strip()
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, command, stderr=last_error)
 
 
 def parse_size(text):
@@ -65,7 +89,7 @@ def space(path):
 
 
 def trim_ccache(root, deficit, _target):
-    counters = dict(line.split() for line in query("ccache", "-d", root, "--print-stats").splitlines())
+    counters = dict(line.split() for line in query("ccache", "-d", root, "--print-stats", required=True).splitlines())
     size = int(counters["cache_size_kibibyte"]) * 1024
     if size:
         # A zero limit would disable eviction. The process override expires after this cleanup.
@@ -74,7 +98,7 @@ def trim_ccache(root, deficit, _target):
 
 
 def trim_docker_builder(docker, deficit, _target):
-    records = query(*docker, "system", "df", "--format", "{{.Type}}\t{{.Size}}")
+    records = query(*docker, "system", "df", "--format", "{{.Type}}\t{{.Size}}", required=True)
     for line in records.splitlines():
         kind, _, size = line.partition("\t")
         if kind == "Build Cache":
@@ -95,8 +119,8 @@ def repo_gc(git_dir, objects, _deficit, _target, *, workspace=None):
         stamp = cache / f"{store.st_dev}-{store.st_ino}"
         if stamp.exists() and 0 <= time.time() - stamp.stat().st_mtime < 86400:
             return
-    counts = dict(line.split(": ", 1) for line in query("git", "-C", git_dir, "count-objects", "-v").splitlines()
-                  if ": " in line)
+    records = query("git", "-C", git_dir, "count-objects", "-v", required=True)
+    counts = dict(line.split(": ", 1) for line in records.splitlines() if ": " in line)
     packed_size = (int(counts["size"]) + int(counts["size-pack"])) * 1024
     # Git writes the new pack before it removes the old one.
     if space(objects)[1] < packed_size + 256 * 1024 ** 2:
@@ -202,7 +226,7 @@ def build_paths(home):
         if found.returncode == 0 or (found.returncode == 1 and not found.stderr):
             return os.fsdecode(found.stdout).split("\0")[:-1]
     return query("fd", "--hidden", "--no-ignore", "--type", "d", "--print0",
-                 "--exclude", ".git", "--exclude", ".jj", "^build(_|$)", home, timeout=None).split("\0")[:-1]
+                 "--exclude", ".git", "--exclude", ".jj", "^build(_|$)", home.resolve(), timeout=None).split("\0")[:-1]
 
 
 def mount_points():
@@ -212,11 +236,19 @@ def mount_points():
             for row in mounts}
 
 
+class BuildStamp(NamedTuple):
+    device: int
+    inode: int
+    newest_write: int
+    has_file_data: bool
+
+
 def build_stamp(path, mounts):
     root = path.lstat()
     if not stat.S_ISDIR(root.st_mode) or path.resolve() != path or any(m.is_relative_to(path) for m in mounts):
         return None
     latest = root.st_mtime_ns
+    has_file_data = False
     pending = [path]
     while pending:
         with os.scandir(pending.pop()) as entries:
@@ -225,11 +257,13 @@ def build_stamp(path, mounts):
                     return None
                 info = entry.stat(follow_symlinks=False)
                 latest = max(latest, info.st_mtime_ns)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_blocks:
+                    has_file_data = True
                 if stat.S_ISDIR(info.st_mode):
                     if info.st_dev != root.st_dev:
                         return None
                     pending.append(entry.path)
-    return root.st_dev, root.st_ino, latest
+    return BuildStamp(root.st_dev, root.st_ino, latest, has_file_data)
 
 
 def ignored_build_command(path, env):
@@ -238,23 +272,26 @@ def ignored_build_command(path, env):
         return None
     relative = str(path.relative_to(repo))
     git_dir = repo / ".git"
-    if (repo / ".jj").is_dir():
-        jj = ["jj", "--ignore-working-copy", "--no-integrate-operation", "-R", repo]
-        if not git_dir.exists():
-            backing = subprocess.run([*jj, "git", "root"], env=env, capture_output=True, check=True)
-            git_dir = Path(os.fsdecode(backing.stdout).removesuffix("\n"))
+    has_jj = (repo / ".jj").is_dir()
+    jj = ["jj", "--ignore-working-copy", "--no-integrate-operation", "-R", repo]
+    if has_jj and not git_dir.exists():
+        backing = subprocess.run([*jj, "git", "root"], env=env, capture_output=True, check=True)
+        git_dir = Path(os.fsdecode(backing.stdout).removesuffix("\n"))
+    git = ["git", "-C", repo, f"--git-dir={git_dir}", f"--work-tree={repo}"]
+    quiet = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if subprocess.run([*git, "check-ignore", "-q", "--", "./" + relative], **quiet).returncode != 0:
+        return None
+    git.append("--literal-pathspecs")
+    if subprocess.run([*git, "ls-files", "--error-unmatch", "--", relative], **quiet).returncode != 1:
+        return None
+    if has_jj:
         # A jj workspace can track files that are absent from the Git index.
         fileset = "root:" + json.dumps(relative, ensure_ascii=False)
         tracked = subprocess.run([*jj, "file", "list", "-T", '"x"', "--", fileset],
                                  env=env, capture_output=True, check=True)
         if tracked.stdout:
             return None
-    git = ["git", "-C", repo, "--literal-pathspecs", f"--git-dir={git_dir}", f"--work-tree={repo}"]
-    quiet = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if (subprocess.run([*git, "check-ignore", "-q", "--", relative], **quiet).returncode == 0 and
-            subprocess.run([*git, "ls-files", "--error-unmatch", "--", relative], **quiet).returncode == 1):
-        return [*git, "clean", "-fdX", "--", relative]
-    return None
+    return [*git, "clean", "-fdX", "--", relative]
 
 
 def clean_build(path, expected, env, _deficit, target):
@@ -262,6 +299,8 @@ def clean_build(path, expected, env, _deficit, target):
         command = ignored_build_command(path, env)
         if command and space(path)[1] < target:
             subprocess.run(command, env=env, stdin=subprocess.DEVNULL, check=True)
+            return expected.has_file_data and not path.exists()
+    return False
 
 
 def build_actions(device):
@@ -281,8 +320,15 @@ def build_actions(device):
             paths.add(path)
     # A caller in a Git hook can inherit the index and worktree of another repository.
     local_vars = query("git", "rev-parse", "--local-env-vars").splitlines()
+    if not local_vars:
+        return
+    local_vars.extend(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"))
     env = {key: value for key, value in os.environ.items() if key not in local_vars}
-    mounts = mount_points()
+    try:
+        mounts = mount_points()
+    except OSError as error:
+        report(f"Skipping build directories: cannot verify mount points: {error}")
+        return
     eligible = {}
     for path in sorted(paths):
         if any(parent in eligible for parent in path.parents):
@@ -297,7 +343,7 @@ def build_actions(device):
                 eligible[path] = stamp
         except (OSError, subprocess.CalledProcessError):
             continue
-    for path, stamp in sorted(eligible.items(), key=lambda item: item[1][2]):
+    for path, stamp in sorted(eligible.items(), key=lambda item: item[1].newest_write):
         yield f"ignored build directory {path}", partial(clean_build, path, stamp, env)
 
 
@@ -336,6 +382,7 @@ def available_sources():
         if root and Path(root).is_absolute():
             yield Path(root), "least recently used ccache entries", partial(trim_ccache, root)
 
+
 def trash_sources(path):
     if not shutil.which("trash-empty"):
         return
@@ -355,7 +402,7 @@ def trash_sources(path):
             yield f"Trash older than 30 days in {root}", lambda *_, p=root: run("trash-empty", "-f", "--trash-dir", p, "30")
 
 
-def collect(path, actions, low, target, dry_run):
+def collect(path, actions, low, target, dry_run, *, automatic=False):
     free = space(path)[1]
     if dry_run:
         print(f"{path}: {free / GIB:.2f} GiB free, trigger {low / GIB:.2f}, target {target / GIB:.2f} GiB")
@@ -364,22 +411,68 @@ def collect(path, actions, low, target, dry_run):
     if free >= low:
         return True
     report(f"{path}: low space ({free / GIB:.2f} GiB free), targeting {target / GIB:.2f} GiB")
+    peak = free
+    failures = []
+    stop_reason = ""
     for name, action in actions:
         free = space(path)[1]
         if free >= target:
             break
+        if automatic and free < peak - WRITE_TOLERANCE:
+            stop_reason = "Free space is falling again."
+            break
+        peak = max(peak, free)
         report(f"{path}: {name}")
+        before = free
+        removed_tree = False
         try:
-            action(target - free, target)
+            removed_tree = action(target - free, target) is True
         except (OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
-            report(f"{name}: {error}")
+            detail = str(error)
+            if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                detail += ": " + os.fsdecode(error.stderr).strip()
+            failures.append((name, detail))
+            report(f"{name}: {detail}")
         free = space(path)[1]
         if free >= target:
             break
+        if automatic and removed_tree and free <= before:
+            stop_reason = "Build removal yielded no additional free space."
+            break
+        if automatic and free < peak - WRITE_TOLERANCE:
+            stop_reason = "Free space is falling again."
+            break
+        peak = max(peak, free)
     else:
         free = space(path)[1]
-    report(f"{path}: {free / GIB:.2f} GiB free after cleanup (target {target / GIB:.2f} GiB)")
-    return free >= target
+    summary = f"{path}: {free / GIB:.2f} GiB free after cleanup (target {target / GIB:.2f} GiB)."
+    if free >= target and not failures:
+        report(summary)
+        return True
+    reasons = [stop_reason] if stop_reason else []
+    if free < target:
+        reasons.append("Free-space target missed.")
+    key = "\n".join([f"device={os.stat(path).st_dev}", *reasons, *sorted({name for name, _ in failures})])
+    reasons.extend(f"{name}: {detail[:500]}" for name, detail in failures[:3])
+    if len(failures) > 3:
+        reasons.append(f"{len(failures) - 3} additional cleaner failures.")
+    report(" ".join([summary, *reasons]), error=True, key=key)
+    return False
+
+
+def coordination_directory():
+    runtime = Path(f"/run/user/{os.getuid()}")
+    if runtime.is_dir():
+        return runtime
+    # Cron can run without a user runtime directory. Keep incident records off the full disk.
+    shm = Path("/dev/shm")
+    if os.access(shm, os.W_OK):
+        private = shm / f"disk-cleanup-{os.getuid()}"
+        private.mkdir(mode=0o700, exist_ok=True)
+        info = private.lstat()
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+            return private
+    return Path.home() / ".cache"
 
 
 @contextmanager
@@ -387,8 +480,7 @@ def cleanup_lock(dry_run):
     if dry_run:
         yield True
         return
-    runtime = Path(f"/run/user/{os.getuid()}")
-    lock_dir = runtime if runtime.is_dir() else Path.home() / ".cache"
+    lock_dir = coordination_directory()
     lock_dir.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(lock_dir / "disk-cleanup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
@@ -428,31 +520,79 @@ def filesystem_limits(paths, args):
     return disks
 
 
+def incident_state(previous, free, low, target, now):
+    phase = previous.get("phase")
+    # Older records use "recovering" for an incident that already had a cleanup pass.
+    if phase in ("spent", "recovering"):
+        return {} if free >= target else {"phase": "spent"}
+    if free >= low:
+        return {}
+    if phase != "low" or free < previous["free"] - WRITE_TOLERANCE or now < previous["since"]:
+        return {"phase": "low", "since": now, "free": free}
+    if now - previous["since"] >= CHECK_SECONDS:
+        return {"phase": "spent"}
+    return previous
+
+
+def check_disk(path, device, low, target, args):
+    free = space(path)[1]
+    runtime = coordination_directory()
+    record = runtime / f"disk-cleanup-incident-{device}.json"
+    if free >= low and not record.exists():
+        return True
+    with cleanup_lock(args.dry_run) as acquired:
+        if not acquired:
+            return True
+        if path.stat().st_dev != device:
+            raise OSError(f"watched filesystem changed at {path}")
+        if args.dry_run:
+            if free >= low:
+                return True
+        else:
+            try:
+                previous = json.loads(record.read_bytes())
+            except FileNotFoundError:
+                previous = {}
+            current = incident_state(previous, space(path)[1], low, target, time.time())
+            if current == previous:
+                return True
+            if not current:
+                record.unlink()
+                return True
+            # Record the attempt before a cleaner can release space, including across cron invocations.
+            with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as tmp:
+                try:
+                    tmp.write(json.dumps(current).encode())
+                    tmp.flush()
+                    os.replace(tmp.name, record)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+            if current["phase"] != "spent" or previous.get("phase") != "low":
+                return True
+        actions = actions_for(path, device, available_sources(), git_sources(args.repo))
+        return collect(path, actions, low, target, args.dry_run, automatic=True)
+
+
 def watch(disks, args):
     deadline = time.monotonic() + args.watch if args.watch else float("inf")
-    retry_at = {}
+    status = 0
     while time.monotonic() < deadline:
         for device, (path, low, target) in disks.items():
-            if time.monotonic() < retry_at.get(device, 0) or space(path)[1] >= low:
-                continue
-            # Check the mount again before deletion. A different device can occupy this path.
-            if path.stat().st_dev != device:
-                raise OSError(f"watched filesystem changed at {path}")
-            with cleanup_lock(args.dry_run) as acquired:
-                if acquired:
-                    actions = actions_for(path, device, available_sources(), git_sources(args.repo))
-                    reached = collect(path, actions, low, target, args.dry_run)
-                    if not reached or args.dry_run:
-                        retry_at[device] = time.monotonic() + 60
-        time.sleep(max(0, min(1, deadline - time.monotonic())))
-    return 0
+            if not check_disk(path, device, low, target, args):
+                status = 1
+        if args.check:
+            break
+        time.sleep(max(0, min(CHECK_SECONDS, deadline - time.monotonic())))
+    return status
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="show thresholds and available cleaners")
-    parser.add_argument("--watch", nargs="?", type=int, const=0, metavar="SECONDS",
-                        help="check once per second, continuously or for the specified duration")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--watch", nargs="?", type=int, const=0, metavar="SECONDS",
+                       help="check every two minutes, continuously or for the specified duration")
+    modes.add_argument("--check", action="store_true", help="take one automatic recovery sample and exit")
     parser.add_argument("--low", default=os.getenv("DISK_CLEANUP_LOW"),
                         help="start below this free space (default: 5%%, capped at 10 GiB)")
     parser.add_argument("--target", default=os.getenv("DISK_CLEANUP_TARGET"),
@@ -463,8 +603,8 @@ def main():
     syslog.openlog("disk-cleanup")
     data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     paths = args.path or [Path.home(), Path("/"), *(p for p in (data, Path("/nix/store")) if p.is_dir())]
-    if args.watch is not None:
-        if args.watch < 0:
+    if args.check or args.watch is not None:
+        if args.watch is not None and args.watch < 0:
             parser.error("--watch duration must be nonnegative")
         return watch(filesystem_limits(paths, args), args)
 
@@ -486,6 +626,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        sys.exit(f"disk-cleanup: {exc}")
+        status = main()
+    except Exception as exc:
+        report(f"disk-cleanup: {type(exc).__name__}: {exc}", error=True)
+        status = 1
+    # The scheduler reports launch failures. A separate status prevents a second alert for a reported failure.
+    sys.exit(os.EX_TEMPFAIL if status == 1 and os.getenv("DISK_CLEANUP_SCHEDULED") == "1" else status)

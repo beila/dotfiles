@@ -49,26 +49,54 @@ class PressureTests(unittest.TestCase):
         unnecessary.assert_not_called()
 
     def test_watch_only_probes_space_until_pressure(self):
-        path = Path("/tmp")
-        disks = {path.stat().st_dev: (path, 10, 20)}
-        args = SimpleNamespace(watch=4, repo=[], dry_run=False)
         now = [0]
-        samples = []
+        gib = cleanup.GIB
+        readings = {0: 21, 120: 8, 240: 3, 360: 0, 480: 0, 600: 0}
         def sleep(seconds):
             now[0] += seconds
-        def space(_):
-            samples.append(now[0])
-            return 100, 9 if now[0] >= 2 else 50
-        with patch.object(cleanup.time, "monotonic", side_effect=lambda: now[0]), \
-                patch.object(cleanup.time, "sleep", side_effect=sleep), patch.object(cleanup, "space", side_effect=space), \
-                patch.object(cleanup, "cleanup_lock", return_value=contextlib.nullcontext(True)) as lock, \
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(cleanup.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(cleanup.time, "time", side_effect=lambda: now[0]), \
+                patch.object(cleanup.time, "sleep", side_effect=sleep) as sleeps, \
+                patch.object(cleanup, "space", side_effect=lambda _: (100*gib, readings[now[0]]*gib)), \
+                patch.object(cleanup, "coordination_directory", return_value=Path(tmp)), \
                 patch.object(cleanup, "available_sources", return_value=[]) as discover, \
-                patch.object(cleanup, "collect", return_value=False) as collect:
+                patch.object(cleanup, "collect", side_effect=lambda *a, **k: self.assertEqual(480, now[0])) as collect:
+            root = Path(tmp)
+            disks = {root.stat().st_dev: (root, 10*gib, 20*gib)}
+            args = SimpleNamespace(watch=601, check=False, repo=[], dry_run=False)
             self.assertEqual(0, cleanup.watch(disks, args))
-        self.assertEqual([0, 1, 2], samples)
-        lock.assert_called_once()
+            self.assertEqual([120, 120, 120, 120, 120, 1], [c.args[0] for c in sleeps.call_args_list])
+            args.check = True
+            args.watch = None
+            readings[601] = 0
+            self.assertEqual(0, cleanup.watch(disks, args))
         discover.assert_called_once()
         collect.assert_called_once()
+
+    def test_automatic_recovery_rearms_after_sustained_health(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(cleanup, "coordination_directory", return_value=Path(tmp)), \
+                patch.object(sys, "argv", ["disk-cleanup", "--check", "--path", tmp]), \
+                patch.object(cleanup, "collect", return_value=True) as collect:
+            gib = cleanup.GIB
+            samples = [(0, 1), (120, 1), (240, 21), (360, 1), (480, 21),
+                       (2160, 21), (2161, 1), (2280, 21), (4080, 21), (4200, 1), (4320, 1)]
+            for now, free in samples:
+                with patch.object(cleanup.time, "time", return_value=now), \
+                        patch.object(cleanup, "space", return_value=(650*gib, free*gib)):
+                    self.assertEqual(0, cleanup.main())
+                self.assertEqual(int(now >= 120) + int(now >= 4320), collect.call_count)
+
+    def test_automatic_pass_stops_when_freed_space_is_consumed(self):
+        cleaners = [Mock(), Mock(), Mock()]
+        mib = 1024 ** 2
+        readings = [(1000*mib, free*mib) for free in (10, 10, 130, 20)]
+        with patch.object(cleanup, "space", side_effect=readings), patch.object(cleanup, "report"):
+            self.assertFalse(cleanup.collect("/", list(zip("abc", cleaners)), 50*mib, 200*mib, False, automatic=True))
+        cleaners[0].assert_called_once()
+        cleaners[1].assert_not_called()
+        cleaners[2].assert_not_called()
 
     def test_watch_reaches_target_before_cache_discovery(self):
         path = Path("/tmp")
@@ -80,7 +108,7 @@ class PressureTests(unittest.TestCase):
         with patch.object(cleanup, "trash_sources", return_value=[("trash", trash)]), \
                 patch.object(cleanup, "space", side_effect=[(100, n) for n in (5, 5, 21)]), \
                 patch.object(cleanup, "report"):
-            actions = cleanup.actions_for(path, device, later_cleaners())
+            actions = cleanup.actions_for(path, device, later_cleaners(), [])
             self.assertTrue(cleanup.collect(path, actions, 10, 20, False))
         trash.assert_called_once_with(15, 20)
 
@@ -96,10 +124,120 @@ class PressureTests(unittest.TestCase):
         sources = [(root, "included", Mock()), (other, "excluded", Mock())]
         output = io.StringIO()
         with patch.object(sys, "argv", ["disk-cleanup", "--dry-run", "--path", str(root), "--path", str(root)]), \
-                patch.object(cleanup, "available_sources", return_value=sources), contextlib.redirect_stdout(output):
+                patch.object(cleanup, "available_sources", return_value=sources), \
+                patch.object(cleanup, "build_actions", return_value=[]), \
+                patch.object(cleanup, "git_sources", return_value=[]), contextlib.redirect_stdout(output):
             self.assertEqual(0, cleanup.main())
         self.assertEqual(1, output.getvalue().count("included"))
         self.assertNotIn("excluded", output.getvalue())
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("fd"), "needs Git and fd")
+    def test_ignored_builds_by_newest_write_and_stop_at_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            a, b = home / "one", home / "two\nwith spaces"
+            for repo in (a, b):
+                subprocess.run(["git", "init", "-q", repo], check=True)
+                (repo / ".gitignore").write_text("build/\nbuild_*/\n!build_keep/\n")
+            oldest = b / "build_[literal]"
+            newest = a / "nested/build"
+            tracked = a / "build_tracked"
+            nested = a / "build_repo"
+            outside = Path(tmp) / "outside/build"
+            for directory in (oldest, newest, tracked, nested, a / "build_keep", a / "build-other", outside,
+                              home / "no-repository/build", home / ".local/share/Trash/files/build"):
+                directory.mkdir(parents=True)
+                (directory / "object").touch()
+            subprocess.run(["git", "-C", a, "add", "-f", "--", "build_tracked/object"], check=True)
+            subprocess.run(["git", "init", "-q", nested / "checkout"], check=True)
+            (a / "build_link").symlink_to(outside, target_is_directory=True)
+            (oldest / "external-file").symlink_to(outside / "object")
+            for entry in (oldest / "external-file", oldest / "object", oldest, newest):
+                os.utime(entry, (5, 5), follow_symlinks=False)
+            os.utime(newest / "object", (20, 20))
+            args = ["disk-cleanup", "--dry-run", "--path", str(home)]
+            with patch.dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home / ".local/share"),
+                            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"), \
+                    patch.object(sys, "argv", args), patch.object(cleanup, "available_sources", return_value=[]), \
+                    patch.object(cleanup, "git_sources", return_value=[]), patch.object(cleanup, "trash_sources", return_value=[]):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(0, cleanup.main())
+                expected = [f"ignored build directory {p}" for p in (oldest, newest)]
+                self.assertIn(", ".join(expected), output.getvalue())
+                if shutil.which("updatedb") and shutil.which("plocate"):
+                    db = home / ".cache/plocate.db"
+                    db.parent.mkdir()
+                    subprocess.run(["updatedb", "--config-file", os.devnull, "--database-root", home,
+                                    "--require-visibility", "0", "--output", db], check=True)
+                actions = list(cleanup.build_actions(home.stat().st_dev))
+                self.assertEqual(expected, [name for name, _ in actions])
+                with patch.object(cleanup, "space", side_effect=lambda _: (100, 5 if oldest.exists() else 20)), \
+                        patch.object(cleanup, "report"):
+                    self.assertTrue(cleanup.collect(home, actions, 10, 20, False))
+            self.assertFalse(oldest.exists())
+            for saved in (newest, tracked, outside, a / "build_keep", nested):
+                self.assertTrue((saved / "object").exists())
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("fd"), "needs Git and fd")
+    def test_build_rechecks_edits_index_ignore_rules_and_mounts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, GIT_CONFIG_GLOBAL=os.devnull):
+            home = Path(tmp)
+            subprocess.run(["git", "init", "-q", home], check=True)
+            ignore = home / ".gitignore"
+            ignore.write_text("build_*/\n")
+            paths = [home / f"build_{kind}" for kind in ("edited", "tracked", "unignored", "mounted")]
+            for path in paths:
+                path.mkdir()
+                (path / "object").touch()
+            actions = list(cleanup.build_actions(home.stat().st_dev))
+            self.assertEqual(4, len(actions))
+            (paths[0] / "object").write_text("newer")
+            os.utime(paths[0] / "object", (4_000_000_000, 4_000_000_000))
+            subprocess.run(["git", "-C", home, "add", "-f", "build_tracked/object"], check=True)
+            ignore.write_text("build_*/\n!build_unignored/\n")
+            with patch.object(cleanup, "mount_points", return_value={paths[3] / "object"}):
+                for _, action in actions:
+                    action(1, 10**18)
+            self.assertTrue(all((p / "object").exists() for p in paths))
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("fd"), "needs Git and fd")
+    def test_automatic_build_removal_stops_if_disk_stays_full(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, GIT_CONFIG_GLOBAL=os.devnull):
+            home = Path(tmp)
+            subprocess.run(["git", "init", "-q", home], check=True)
+            (home / ".gitignore").write_text("build_*/\n")
+            paths = [home / f"build_{i}" for i in range(3)]
+            for i, path in enumerate(paths, 1):
+                path.mkdir()
+                if i > 1:
+                    (path / "object").write_bytes(b"x" * 8192)
+                    os.utime(path / "object", (i, i))
+                os.utime(path, (i, i))
+            with patch.object(cleanup, "space", return_value=(100, 0)), patch.object(cleanup, "report"):
+                self.assertFalse(cleanup.collect(home, cleanup.build_actions(home.stat().st_dev),
+                                                 10, 20, False, automatic=True))
+            self.assertEqual([False, False, True], [path.exists() for path in paths])
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("git", "jj", "fd")), "needs Git, jj and fd")
+    def test_build_in_noncolocated_jj_preserves_tracked_files(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp,
+                XDG_STATE_HOME=tmp, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"):
+            repo = Path(tmp) / "jj"
+            subprocess.run(["jj", "--quiet", "git", "init", "--no-colocate", repo], check=True)
+            tracked = repo / "build_tracked"
+            tracked.mkdir()
+            (tracked / "source").touch()
+            subprocess.run(["jj", "--quiet", "-R", repo, "util", "snapshot"], check=True)
+            (repo / ".gitignore").write_text("build_*/\n")
+            ignored = repo / "build_object"
+            ignored.mkdir()
+            (ignored / "object").touch()
+            actions = dict(cleanup.build_actions(repo.stat().st_dev))
+            self.assertEqual([f"ignored build directory {ignored}"], list(actions))
+            actions[f"ignored build directory {ignored}"](1, 10**18)
+            self.assertFalse(ignored.exists())
+            self.assertTrue((tracked / "source").exists())
 
     def test_docker_reserve_and_git_repack_headroom(self):
         docker = ["docker", "--host", "unix:///var/run/docker.sock"]
