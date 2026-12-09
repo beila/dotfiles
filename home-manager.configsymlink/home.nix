@@ -358,17 +358,6 @@ in
     ioSchedulingClass = "idle";
   };
 
-  dotfiles.schedule.jobs.disk-cleanup = {
-    description = "Recover free space on low filesystems";
-    command = "%h/.dotfiles/bin/disk-cleanup";
-    schedule = {
-      systemd = "*:0/2";
-      cron = "*/2 * * * *";
-    };
-    nice = 10;
-    ioSchedulingClass = "best-effort";
-  };
-
   # Update plocate database every 10 minutes (user home only).
   # Used by Albert for file search and sync_all for repo discovery.
   # Notifies via desktop notification if update takes >30s (threshold is in

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import syslog
+from functools import partial
 from pathlib import Path
 
 
@@ -21,10 +22,14 @@ def report(message):
     syslog.syslog(syslog.LOG_NOTICE, message)
 
 
-def query(*command):
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            text=True, check=False, timeout=15)
-    return result.stdout.strip() if result.returncode == 0 else ""
+def query(*command, timeout=15):
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                check=False, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        report(f"Cannot query {command[0]}: {error}")
+        return ""
+    return os.fsdecode(result.stdout).removesuffix("\n") if result.returncode == 0 else ""
 
 
 def run(*command, **env):
@@ -68,9 +73,12 @@ def trim_docker_builder(docker, deficit, _target):
     for line in records.splitlines():
         kind, _, size = line.partition("\t")
         if kind == "Build Cache":
-            keep = max(1, parse_size(size) - deficit)
+            size_bytes = parse_size(size)
+            if not size_bytes:
+                return
+            keep = max(1, size_bytes - deficit)
             run(*docker, "builder", "prune", "--force", "--filter", "until=168h",
-                "--keep-storage", f"{keep}B", BUILDX_BUILDER="default")
+                "--keep-storage", f"{keep}B", DOCKER_BUILDKIT="0")
             return
 
 
@@ -84,32 +92,61 @@ def git_gc(repo, objects, _deficit, _target):
         return
     run("git", "-C", repo, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
         "-c", "gc.pruneExpire=never", "-c", "gc.reflogExpire=never",
-        "-c", "gc.reflogExpireUnreachable=never", "gc", "--auto", "--no-prune")
+        "-c", "gc.reflogExpireUnreachable=never", "-c", "gc.worktreePruneExpire=never",
+        "gc", "--auto", "--no-prune")
+
+
+def indexed_git_repos():
+    database = Path.home() / ".cache/plocate.db"
+    if not database.is_file() or not shutil.which("plocate"):
+        return
+    markers = query("bash", DOTFILES / "script/lib/repo-markers", database, timeout=None)
+    jj = shutil.which("jj")
+    for name in markers.split("\0")[:-1]:
+        marker = Path(name)
+        if marker.name == ".git":
+            # A stale index entry must not select a parent repository.
+            if marker.is_file() or (marker / "HEAD").is_file():
+                yield marker.parent
+        elif jj and marker.is_dir():
+            store = query(jj, "--ignore-working-copy", "--no-integrate-operation", "-R", marker.parent, "git", "root")
+            if store:
+                yield Path(store)
+
+
+def git_sources(repos):
+    registered = query("git", "config", "--global", "--null", "--path", "--get-all", "maintenance.repo")
+    candidates = [DOTFILES, DOTFILES / "private-dotfiles", DOTFILES / "work-dotfiles",
+                  *repos, *map(Path, registered.split("\0")[:-1]), *indexed_git_repos()]
+    seen = set()
+    for repo in dict.fromkeys(candidates):
+        if not repo.is_dir():
+            continue
+        path = query("git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+        if path:
+            objects = Path(path).resolve()
+            if objects not in seen:
+                seen.add(objects)
+                yield objects, f"Git GC for {repo}", partial(git_gc, repo, objects)
 
 
 def available_sources(repos):
-    from functools import partial
-
-    home = Path.home()
-    data = Path(os.environ.get("XDG_DATA_HOME", home / ".local/share"))
-    trash = data / "Trash"
-    if shutil.which("trash-empty") and trash.is_dir() and not trash.is_symlink() and trash.stat().st_uid == os.getuid():
-        yield trash, "GIO Trash older than 30 days", lambda *_: run("trash-empty", "--trash-dir", trash, "30")
     if shutil.which("uv"):
         cache = query("uv", "cache", "dir")
         if cache:
-            yield Path(cache), "unused uv cache entries", lambda *_: run("uv", "cache", "prune")
+            yield Path(cache), "unused uv cache entries", lambda *_: run("uv", "cache", "prune", "--cache-dir", cache)
     store = Path("/nix/store")
     if store.is_dir() and shutil.which("nix-store"):
         yield store, "unreferenced Nix store paths", lambda deficit, _: run(
-            "nix-store", "--store", "auto", "--gc", "--max-freed", str(deficit))
+            "nix-store", "--quiet", "--store", "auto", "--gc", "--max-freed", str(deficit))
 
     # Use the local Engine for both the disk measurement and the prune command.
     if shutil.which("docker"):
         for socket in (Path(f"/run/user/{os.getuid()}/docker.sock"), Path("/var/run/docker.sock")):
             if not socket.is_socket():
                 continue
-            docker = ["docker", "--host", f"unix://{socket}"]
+            docker = ["env", "-u", "DOCKER_CONTEXT", "-u", "BUILDX_BUILDER", "-u", "BUILDKIT_HOST",
+                      "docker", "--host", f"unix://{socket}"]
             root = query(*docker, "info", "--format", "{{.DockerRootDir}}")
             if root and Path(root).is_absolute() and Path(root).is_dir():
                 yield Path(root), "dangling Docker images older than 7 days", lambda *_, cmd=docker: run(
@@ -129,15 +166,26 @@ def available_sources(repos):
             yield Path(root), "least recently used ccache entries", partial(trim_ccache, root)
 
     if shutil.which("git"):
-        registered = query("git", "config", "--global", "--path", "--get-all", "maintenance.repo")
-        seen = set()
-        for repo in [DOTFILES, DOTFILES / "private-dotfiles", DOTFILES / "work-dotfiles", *repos, *registered.splitlines()]:
-            if not Path(repo).is_dir():
-                continue
-            path = query("git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-            if path and path not in seen:
-                seen.add(path)
-                yield Path(path), f"Git GC for {repo}", partial(git_gc, repo, path)
+        yield from git_sources(repos)
+
+
+def trash_sources(path):
+    if not shutil.which("trash-empty"):
+        return
+    uid = os.getuid()
+    mount = path.resolve()
+    while mount != mount.parent and mount.parent.stat().st_dev == mount.stat().st_dev:
+        mount = mount.parent
+    home_trash = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "Trash"
+    roots = [home_trash, mount / f".Trash-{uid}"]
+    shared = mount / ".Trash"
+    if shared.is_dir() and not shared.is_symlink() and shared.stat().st_mode & 0o1000:
+        roots.append(shared / str(uid))
+    for root in roots:
+        if (root.is_dir() and not root.is_symlink() and root.stat().st_uid == uid
+                and root.stat().st_dev == path.stat().st_dev
+                and not any((root / part).is_symlink() for part in ("info", "files"))):
+            yield f"Trash older than 30 days in {root}", lambda *_, p=root: run("trash-empty", "-f", "--trash-dir", p, "30")
 
 
 def collect(path, actions, low, target, dry_run):
@@ -166,20 +214,27 @@ def collect(path, actions, low, target, dry_run):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="show thresholds and available cleaners")
-    parser.add_argument("--low", help="start below this free space (default: 5%%, capped at 10 GiB)")
-    parser.add_argument("--target", help="stop at this free space (default: 10%%, capped at 20 GiB)")
+    parser.add_argument("--low", default=os.getenv("DISK_CLEANUP_LOW"),
+                        help="start below this free space (default: 5%%, capped at 10 GiB)")
+    parser.add_argument("--target", default=os.getenv("DISK_CLEANUP_TARGET"),
+                        help="stop at this free space (default: 10%%, capped at 20 GiB)")
     parser.add_argument("--path", action="append", type=Path, help="check only the filesystem containing PATH (repeatable)")
     parser.add_argument("--repo", action="append", default=[], type=Path, help="include this repository in Git GC")
     args = parser.parse_args()
     syslog.openlog("disk-cleanup")
-    # Lock the existing home directory so a full disk needs no new file or inode.
-    lock = os.open(Path.home(), os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return 0
+    if not args.dry_run:
+        runtime = Path(f"/run/user/{os.getuid()}")
+        lock_dir = runtime if runtime.is_dir() else Path.home() / ".cache"
+        lock_dir.mkdir(mode=0o700, exist_ok=True)
+        lock = os.open(lock_dir / "disk-cleanup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
     sources = list(available_sources(args.repo))
-    paths = args.path or [Path.home(), Path("/"), *(path for path, _, _ in sources if path.is_dir())]
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    paths = args.path or [Path.home(), Path("/"), *([data] if data.is_dir() else []),
+                          *(path for path, _, _ in sources if path.is_dir())]
     disks = {}
     for path in paths:
         device = path.stat().st_dev
@@ -190,7 +245,7 @@ def main():
         target = threshold(args.target, capacity, 10, 20)
         if not 0 < low < target <= capacity:
             parser.error(f"{path}: require 0 < low < target <= filesystem size")
-        disks[device] = (path, [], low, target)
+        disks[device] = (path, list(trash_sources(path)), low, target)
     for path, name, action in sources:
         if path.is_dir():
             device = path.stat().st_dev

@@ -52,6 +52,7 @@ ln -sf "$STUB_BIN/sync_repo" "$TMPDIR/fake_dotfiles/script/sync_repo"
 # log.sh must still be findable — point to the real one.
 mkdir -p "$TMPDIR/fake_dotfiles/script/logger"
 ln -sf "$DOTFILES_ROOT/script/logger/log.sh" "$TMPDIR/fake_dotfiles/script/logger/log.sh"
+ln -s "$DOTFILES_ROOT/script/lib" "$TMPDIR/fake_dotfiles/script/lib"
 
 # plocate stub: reads from $TEST_PLOCATE_OUTPUT, ignores other args.
 export TEST_PLOCATE_OUTPUT="$TMPDIR/plocate-output"
@@ -59,7 +60,7 @@ export TEST_PLOCATE_OUTPUT="$TMPDIR/plocate-output"
 cat > "$STUB_BIN/plocate" <<'EOF'
 #!/usr/bin/env bash
 # Return everything from TEST_PLOCATE_OUTPUT, ignoring filters and regex.
-cat "$TEST_PLOCATE_OUTPUT" 2>/dev/null
+tr '\n' '\0' < "$TEST_PLOCATE_OUTPUT"
 EOF
 chmod +x "$STUB_BIN/plocate"
 

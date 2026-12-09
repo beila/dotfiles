@@ -279,3 +279,14 @@ The picker is in `LOGRUN_TUI_SKIPLIST` so the shell runs it directly and persona
 
 - **kiro-cli** can't receive prompts as command-line arguments (hangs on large input) — `commit-msg` pipes via stdin.
 - **kiro-cli `--agent default`** spawns MCP servers that become orphaned on exit — `commit-msg` uses `--agent no-mcp` to avoid this.
+## Disk Cleanup
+
+`bin/disk-cleanup --dry-run` shows free space, thresholds, and available cleaners on each filesystem. Run `disk-cleanup` manually to recover space. It starts below the smaller of 5% free or 10 gibibytes and aims for the smaller of 10% free or 20 gibibytes. For example, `disk-cleanup --path "$HOME" --low 5GiB --target 12GiB` checks the filesystem containing the home directory. Both thresholds accept a byte size or a percentage. A per-user lock serializes concurrent runs. Pressure, actions, and final free space go to the system log under `disk-cleanup`.
+
+`DISK_CLEANUP_LOW` and `DISK_CLEANUP_TARGET` set default thresholds for the command. Home Manager supplies ccache and trash-cli.
+
+The script checks free space between operations. It expires GIO Trash entries after 30 days, prunes unused `uv` data, and collects Nix store paths that have no GC roots. On a local Docker Engine it prunes dangling images and eligible build cache older than seven days. It then tries optional companion cache cleaners and trims ccache with a temporary size limit. Nix and ccache use the remaining byte deficit. Docker, Trash, and `uv` may reclaim more in one batch. Docker volumes, containers, and tagged images retain their data. Nix profile generations remain GC roots.
+
+Git automatic GC runs last. It uses the same `~/.cache/plocate.db` marker search and exclusions as `script/sync_all`. It includes ordinary Git checkouts, submodules, linked worktrees and the backing Git stores of jj workspaces. Each object directory gets one GC attempt. The dotfiles repositories, repositories registered with `git maintenance register`, and paths supplied with `--repo` are also eligible when the index is missing or stale. The script checks available repack space and preserves unreachable objects, reflogs and worktree registrations. An unmet free-space target returns exit status 1. Each optional `disk-cleanup` executable in `work-dotfiles` or `private-dotfiles` reports its cache directory with `path` and accepts `clean DIRECTORY TARGET_FREE_BYTES`.
+
+Run `python3 bin/test_disk_cleanup.py` to exercise pressure thresholds, early stopping, cache budgets and failure handling.

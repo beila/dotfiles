@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Print indexed repository markers with a NUL delimiter for each path.
+
+in_brazil_build_output() {
+    local rest=$1/ head=
+    while [[ $rest == */build/* ]]; do
+        head+=${rest%%/build/*}
+        [[ -f $head/packageInfo ]] && return 0
+        head+=/build
+        rest=/${rest#*/build/}
+    done
+    return 1
+}
+
+while IFS= read -r -d '' marker; do
+    dir=${marker%/*}
+    case "$dir" in
+        */.cache/*|*/.cargo/*|*/.local/state/*|*/.local/share/Trash/*|*/.nix-profile/*|*/node_modules/*) continue ;;
+    esac
+    [[ -d $dir ]] || continue
+    # Brazil build output can contain copies of repository markers.
+    in_brazil_build_output "$dir" && continue
+    printf '%s\0' "$marker"
+done < <(
+    { plocate --database "$1" -0 '*/.jj'
+      plocate --database "$1" -0 '*/.git'
+    } | sort -zu
+)
