@@ -49,7 +49,7 @@ The mount runs in the foreground under systemd, creates its mount point before s
 
 ## schedule.nix
 
-`disk-cleanup.nix` schedules `disk-cleanup --check` every two minutes on each configured host. The systemd backend installs `disk-cleanup.timer` and a user service with `Type=oneshot`. The cron backend executes the same command. The cleaner waits for low space to settle and runs once per incident. Thirty minutes of healthy readings rearm it. Set `dotfiles.diskCleanup.enable = false;` to opt out on one host. The `paths`, `low`, and `target` settings override the script defaults.
+`disk-cleanup.nix` schedules `disk-cleanup --check` every two minutes on each configured host. The systemd backend installs `disk-cleanup.timer` and a user service with `Type=oneshot`. The cron backend executes the same command. The cleaner waits for low space to settle and runs once per incident. The first later check that sees the free-space target reached rearms it. Both backends return a failure status for cleaner errors or a missed target. The launcher uses the shared logger if the script fails before it can report the error. Set `dotfiles.diskCleanup.enable = false;` to opt out on one host. The `paths`, `low`, and `target` settings override the script defaults.
 
 Cross-backend scheduler. One job declaration → one of two backends, picked per host:
 

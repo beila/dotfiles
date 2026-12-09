@@ -25,7 +25,7 @@
 #     by level, so the operator sees events inline.
 #   - If level >= $LOG_NOTIFY_THRESHOLD AND $LOG_NOTIFY_MODE permits: dispatch
 #     to $LOG_NOTIFY_CMD (default bin/notify-webhook). Notifications are
-#     fire-and-forget so the caller is never blocked by network calls.
+#     asynchronous by default.
 #
 #   LOG_NOTIFY_MODE values:
 #     auto   (default) — notify only when stderr is NOT a TTY. So running the
@@ -66,6 +66,7 @@
 #     LOG_NOTIFY_DEDUP_DIR      directory for dedup state files; default
 #                               $LOG_ROOT/.notify-dedup
 #     LOG_NOTIFY_KEY            optional exact identity for a message whose measurements vary
+#     LOG_NOTIFY_WAIT           set to 1 to wait for the notifier before the service exits
 #     LOG_MACHINE_NAME          override machine name; default from hostnamectl --pretty
 #
 # State:
@@ -400,8 +401,12 @@ log() {
             # tag/context/level, and the notifier (Telegram, etc.) shows
             # its own timestamp — no need to repeat ours.
             body=$(printf '%s\nLog: %s' "$msg" "$rel")
-            # Fire-and-forget. The dispatcher is expected to handle its own errors.
-            ( "$LOG_NOTIFY_CMD" -p high -t "$title" "$body" >/dev/null 2>&1 & )
+            (
+                "$LOG_NOTIFY_CMD" -p high -t "$title" "$body" >/dev/null 2>&1 &
+                if [ "${LOG_NOTIFY_WAIT:-0}" = 1 ]; then
+                    wait "$!" || :
+                fi
+            )
         fi
     fi
 }

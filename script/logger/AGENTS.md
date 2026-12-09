@@ -23,6 +23,7 @@ The auto-installed EXIT trap is safe in subshells (trap text is inherited but do
 - `LOG_REL_BASE` — notification paths shown relative to this; defaults to `$LOG_ROOT`, overridden so notifications say e.g. `logs/<host>/sync_repo.xxx.log`.
 - `LOG_NOTIFY_THRESHOLD` (default `ERROR`).
 - `LOG_NOTIFY_MODE` — `auto`|`always`|`never`; default `auto` suppresses notifications when stderr is a TTY so manual runs don't ping the phone.
+- `LOG_NOTIFY_WAIT=1` makes the caller wait for the notifier to finish. The scheduled disk check sets this so the service can finish sending its alert before it exits. Other callers dispatch in the background by default.
 - `LOG_NOTIFY_CMD` — default `bin/notify-webhook`.
 - `LOG_NOTIFY_DEDUP_WINDOW` — seconds; default `21600` = 6h; set `0` to disable.
 - `LOG_NOTIFY_KEY` supplies an exact message identity for a `log` call. The tag, context, and level still scope the key. `sync_all` uses it for low-disk summaries so changes in free space or repository counts do not repeat an alert.

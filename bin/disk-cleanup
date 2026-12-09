@@ -431,7 +431,8 @@ def collect(path, actions, low, target, dry_run, *, automatic=False):
             detail = str(error)
             if isinstance(error, subprocess.CalledProcessError) and error.stderr:
                 detail += ": " + os.fsdecode(error.stderr).strip()
-            failures.append((name, detail))
+            code = getattr(error, "returncode", None) or getattr(error, "errno", None) or type(error).__name__
+            failures.append((f"{name}: {code}", f"{name}: {detail[:500]}"))
             report(f"{name}: {detail}")
         free = space(path)[1]
         if free >= target:
@@ -452,8 +453,8 @@ def collect(path, actions, low, target, dry_run, *, automatic=False):
     reasons = [stop_reason] if stop_reason else []
     if free < target:
         reasons.append("Free-space target missed.")
-    key = "\n".join([f"device={os.stat(path).st_dev}", *reasons, *sorted({name for name, _ in failures})])
-    reasons.extend(f"{name}: {detail[:500]}" for name, detail in failures[:3])
+    key = "\n".join([f"device={os.stat(path).st_dev}", *reasons, *sorted({identity for identity, _ in failures})])
+    reasons.extend(detail for _, detail in failures[:3])
     if len(failures) > 3:
         reasons.append(f"{len(failures) - 3} additional cleaner failures.")
     report(" ".join([summary, *reasons]), error=True, key=key)

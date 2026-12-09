@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,8 +43,10 @@ class PressureTests(unittest.TestCase):
         first, second, unnecessary = Mock(), Mock(), Mock()
         cleaners = list(zip(["failed", "first", "second", "unnecessary"], [failed, first, second, unnecessary]))
         readings = [(100, value) for value in (5, 5, 5, 5, 12, 12, 21)]
-        with patch.object(cleanup, "space", side_effect=readings), patch.object(cleanup, "report"):
-            self.assertTrue(cleanup.collect("/", cleaners, 10, 20, False))
+        with patch.object(cleanup, "space", side_effect=readings), patch.object(cleanup, "report") as report:
+            self.assertFalse(cleanup.collect("/", cleaners, 10, 20, False))
+        self.assertIn("failed: busy", report.call_args.args[0])
+        self.assertTrue(report.call_args.kwargs["error"])
         first.assert_called_once_with(15, 20)
         second.assert_called_once_with(8, 20)
         unnecessary.assert_not_called()
@@ -54,6 +57,9 @@ class PressureTests(unittest.TestCase):
         readings = {0: 21, 120: 8, 240: 3, 360: 0, 480: 0, 600: 0}
         def sleep(seconds):
             now[0] += seconds
+        def record_pass(*args, **kwargs):
+            self.assertEqual(480, now[0])
+            return True
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(cleanup.time, "monotonic", side_effect=lambda: now[0]), \
                 patch.object(cleanup.time, "time", side_effect=lambda: now[0]), \
@@ -61,7 +67,7 @@ class PressureTests(unittest.TestCase):
                 patch.object(cleanup, "space", side_effect=lambda _: (100*gib, readings[now[0]]*gib)), \
                 patch.object(cleanup, "coordination_directory", return_value=Path(tmp)), \
                 patch.object(cleanup, "available_sources", return_value=[]) as discover, \
-                patch.object(cleanup, "collect", side_effect=lambda *a, **k: self.assertEqual(480, now[0])) as collect:
+                patch.object(cleanup, "collect", side_effect=record_pass) as collect:
             root = Path(tmp)
             disks = {root.stat().st_dev: (root, 10*gib, 20*gib)}
             args = SimpleNamespace(watch=601, check=False, repo=[], dry_run=False)
@@ -74,19 +80,24 @@ class PressureTests(unittest.TestCase):
         discover.assert_called_once()
         collect.assert_called_once()
 
-    def test_automatic_recovery_rearms_after_sustained_health(self):
+    def test_automatic_recovery_rearms_on_first_sample_at_target(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(cleanup, "coordination_directory", return_value=Path(tmp)), \
                 patch.object(sys, "argv", ["disk-cleanup", "--check", "--path", tmp]), \
                 patch.object(cleanup, "collect", return_value=True) as collect:
             gib = cleanup.GIB
-            samples = [(0, 1), (120, 1), (240, 21), (360, 1), (480, 21),
-                       (2160, 21), (2161, 1), (2280, 21), (4080, 21), (4200, 1), (4320, 1)]
-            for now, free in samples:
+            samples = [(1, 0), (1, 1), (10, 1), (1, 1), (1, 1), (19, 1), (20, 1), (1, 1), (1, 2)]
+            for index, (free, expected_passes) in enumerate(samples):
+                now = 120 * index
                 with patch.object(cleanup.time, "time", return_value=now), \
                         patch.object(cleanup, "space", return_value=(650*gib, free*gib)):
                     self.assertEqual(0, cleanup.main())
-                self.assertEqual(int(now >= 120) + int(now >= 4320), collect.call_count)
+                self.assertEqual(expected_passes, collect.call_count)
+
+    def test_older_recovering_record_uses_current_reserve(self):
+        previous = {"phase": "recovering", "since": 119}
+        self.assertEqual({"phase": "spent"}, cleanup.incident_state(previous, 15, 10, 20, 120))
+        self.assertEqual({}, cleanup.incident_state(previous, 20, 10, 20, 120))
 
     def test_automatic_pass_stops_when_freed_space_is_consumed(self):
         cleaners = [Mock(), Mock(), Mock()]
@@ -369,6 +380,102 @@ class PressureTests(unittest.TestCase):
                 self.assertLess(size_kib(), before)
                 self.assertGreater(size_kib(), 0)
                 self.assertEqual("0", cleanup.query("ccache", "-k", "max_size"))
+
+
+class ReportingTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.notifications = self.root / "notifications"
+        self.notifications.touch()
+        env = patch.dict(os.environ, HOME=directory.name, LOG_ROOT=str(self.root / "logs"),
+                         LOG_REL_BASE=directory.name, LOG_MACHINE_NAME="testhost", LOG_CONTEXT="", LOG_NOTIFY_KEY="",
+                         LOG_NOTIFY_DEDUP_DIR=str(self.root / "dedup"), LOG_NOTIFY_DEDUP_WINDOW="21600",
+                         LOG_KEEP_THRESHOLD="ERROR", LOG_NOTIFY_THRESHOLD="ERROR", LOG_NOTIFY_MODE="always",
+                         LOG_NOTIFY_CMD=str(cleanup.DOTFILES / "bin/notify-webhook"), NOTIFY_BACKEND="mock",
+                         NOTIFY_MOCK_FILE=str(self.notifications))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def alerts(self, expected):
+        deadline = time.monotonic() + 3
+        while len(lines := self.notifications.read_text().splitlines()) < expected and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(expected, len(lines))
+        return lines
+
+    def test_manual_and_scheduled_failures_share_dedup_across_free_space_readings(self):
+        gib = cleanup.GIB
+        def sample(free, now, *args):
+            with patch.object(sys, "argv", ["disk-cleanup", "--path", str(self.root),
+                                            "--low", "10GiB", "--target", "20GiB", *args]), \
+                    patch.object(cleanup, "space", return_value=(650*gib, free*gib)), \
+                    patch.object(cleanup.time, "time", return_value=now):
+                return cleanup.main()
+        with patch.object(cleanup, "coordination_directory", return_value=self.root), \
+                patch.object(cleanup, "actions_for", return_value=[]), patch.object(cleanup.syslog, "syslog"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(1, sample(1, 0))
+            self.assertEqual(0, sample(3, 0, "--check"))
+            self.assertEqual(1, sample(3, 120, "--check"))
+            self.assertEqual(0, sample(3, 240, "--check"))
+            logs = list((self.root / "logs/testhost").glob("disk-cleanup.*.log"))
+            self.assertEqual(2, len(logs))
+            text = "".join(log.read_text() for log in logs)
+            for value in ("1.00", "3.00"):
+                self.assertIn(f"[ERROR] {self.root}: {value} GiB free", text)
+            self.assertIn("Free-space target missed.", self.alerts(1)[0])
+            key, = (self.root / "dedup").iterdir()
+            os.utime(key, (1, 1))
+            self.assertEqual(1, sample(2, 360))
+            self.alerts(2)
+
+    def test_cleaner_failure_includes_stderr_even_if_another_cleaner_meets_target(self):
+        def fail(*_):
+            cleanup.run("sh", "-c", "echo 'fixture cache is locked' >&2; exit 7")
+        actions = [("fixture cache", fail), ("another cache", Mock())]
+        readings = [(100, n) for n in (5, 5, 5, 5, 21)]
+        with patch.object(cleanup, "space", side_effect=readings), patch.object(cleanup.syslog, "syslog"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(cleanup.collect(self.root, actions, 10, 20, False))
+        [alert] = self.alerts(1)
+        self.assertIn("fixture cache is locked", alert)
+        self.assertIn("exit status 7", alert)
+        self.assertNotIn("target missed", alert)
+
+    @unittest.skipUnless(os.getenv("DISK_CLEANUP_TEST_LAUNCHER"), "needs the generated Home Manager launcher")
+    def test_scheduled_launcher_reports_handled_and_startup_failures_once(self):
+        launcher = os.environ["DISK_CLEANUP_TEST_LAUNCHER"]
+        checkout = self.root / ".dotfiles"
+        (checkout / "bin").mkdir(parents=True)
+        (checkout / "script").symlink_to(cleanup.DOTFILES / "script")
+        cleaner = checkout / "bin/disk-cleanup"
+        cleaner.write_text(
+            "import runpy, sys\n"
+            f"sys.argv[1:] = ['--check', '--path', {str(self.root)!r}, '--low', 'fixture-invalid-threshold']\n"
+            f"runpy.run_path({str(cleanup.DOTFILES / 'bin/disk-cleanup')!r}, run_name='__main__')\n"
+        )
+        notifier = self.root / "slow-notifier"
+        notifier.write_text('#!/bin/sh\nsleep 0.2\nexec "$FIXTURE_NOTIFIER" "$@"\n')
+        notifier.chmod(0o700)
+        env = dict(os.environ, LOG_NOTIFY_MODE="auto", LOG_NOTIFY_CMD=str(notifier),
+                   FIXTURE_NOTIFIER=os.environ["LOG_NOTIFY_CMD"])
+        def invoke(status):
+            result = subprocess.run([launcher], env=env, capture_output=True, text=True)
+            self.assertEqual(status, result.returncode, result.stderr)
+        invoke(1)
+        self.assertIn("invalid size", self.notifications.read_text())
+        invoke(1)
+        self.assertIn("invalid size", self.alerts(1)[0])
+        cleaner.unlink()
+        invoke(2)
+        self.assertIn("exited with status 2", self.notifications.read_text())
+        invoke(2)
+        self.assertIn("exited with status 2", self.alerts(2)[1])
+        cleaner.write_text("raise SystemExit(0)\n")
+        invoke(0)
+        self.alerts(2)
 
 
 if __name__ == "__main__":

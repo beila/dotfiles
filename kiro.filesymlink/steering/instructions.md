@@ -32,3 +32,8 @@ if it exists. Follow its additional instructions for workplace tasks.
     - Use the full helper path because tool shells may not load the `c` and `p` shell functions. Run it in the current session and preserve `ZMX_SESSION`, `SSH_CONNECTION`, and `SSH_TTY`.
     - Do not substitute `xclip`, `xsel`, `wl-copy`, `wl-paste`, `pbcopy`, `pbpaste`, OSC 52, or another clipboard tool unless the user explicitly requests that tool. The helper chooses the appropriate backend.
     - Report success only after the command exits successfully. If the helper is missing or fails, report the failure without falling back to another clipboard. A disconnected remote bridge requires reconnecting with `jc`.
+12. **The main session is the coordinator** — stay ready for the user's next request, and give long work to subagents.
+    - **Scope: only the session that the user talks to directly.** If another agent started you (a subagent, a fork, a teammate, or a workflow agent whose task came from an agent's prompt), this rule does not apply. Do the assigned task yourself and do not delegate it again.
+    - Give long-running work (builds, benchmarks, investigations, reports) to a subagent. Continue a subagent that already has the context of the topic in preference to a new one.
+    - Keep the main turn short: brief the subagent, state the status, and end the turn. Check and relay the result when the subagent reports.
+    - Short lookups and small edits can stay in the main session.

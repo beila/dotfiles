@@ -12,6 +12,7 @@ let
   check = pkgs.writeShellScript "disk-cleanup-check" ''
     export PATH=${lib.escapeShellArg path}
     export DOTFILES_ROOT="$HOME/.dotfiles"
+    export LOG_NOTIFY_WAIT=1
     if DISK_CLEANUP_SCHEDULED=1 ${pkgs.python3}/bin/python3 "$DOTFILES_ROOT/bin/disk-cleanup" --check ${lib.escapeShellArgs args}; then
       exit 0
     else
