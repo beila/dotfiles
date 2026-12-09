@@ -80,8 +80,7 @@ note() { echo "$*"; }
 #
 # $HOME can be a symbolic link, for example /home/ab -> /local/home/ab. Programs
 # that resolve links write the real path, so the real path is also the home
-# directory. Replace it first. The render step writes $HOME, except in the copies
-# of TOML keys.
+# directory. Replace it first.
 escape_re() { printf '%s' "$1" | sed 's/[][\.^$*+?(){}|/]/\\&/g'; }
 home_re=$(escape_re "$HOME")
 home_real=$(readlink -f "$HOME" 2>/dev/null) || home_real=$HOME
@@ -197,11 +196,20 @@ generalize_live() {
     fi
 }
 
+# ccache compares base_dir with the absolute paths in compiler arguments.
+uses_physical_home() {
+    [[ $1 == ccache.configsymlink/ccache.conf && $home_real != "$HOME" ]]
+}
+
 # localize TEMPLATE [NAME]: print TEMPLATE with the home directory for the token.
 # NAME gives the format. When $HOME is a symbolic link, each TOML key with the token
 # also gets a copy with the real path. A program then finds the key in its form.
 localize() {
     local name=${2:-$1} copies=$tmp_dir/copies out=$tmp_dir/localized
+    if uses_physical_home "$name"; then
+        sed "s/${TOKEN}/${home_real_repl}/g" "$1"
+        return
+    fi
     if [ "$home_real" != "$HOME" ] && is_toml "$name" && toml_ready && ! grep -qF "$COPY_TOKEN" "$1" &&
         python3 -I "$toml_helper" expand "$TOKEN" "$COPY_TOKEN" <"$1" >"$copies"; then
         sed "s/${COPY_TOKEN}/${home_real_repl}/g; s/${TOKEN}/${home_repl}/g" "$copies" >"$out" || return 1
@@ -592,6 +600,11 @@ render_one() {
         return 0
     fi
     if cmp -s "$live" "$tv"; then
+        # Both home paths produce the same template. Correct a previous render that used the symbolic link.
+        if uses_physical_home "$x"; then
+            localize "$tv" "$x" >"$out" && write_live "$x" "$out" ||
+                { warn "could not write $x"; return 0; }
+        fi
         save_state "$x" "$tv" || warn "could not save the state of $x"
     elif [ ! -f "$s" ]; then
         warn "$x differs from $t and has no saved state; kept $x"

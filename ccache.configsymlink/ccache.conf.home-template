@@ -1,0 +1,7 @@
+# One compiler cache for all workspaces of a project.
+# cache_dir: the per-shell HOME of a nix shell would give each workspace its own cache.
+cache_dir = @HOME@/.cache/ccache
+# base_dir: paths below it become relative, so two workspaces get the same hash.
+base_dir = @HOME@
+# hash_dir: do not include the build directory in the hash.
+hash_dir = false

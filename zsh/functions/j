@@ -28,7 +28,9 @@ nix_develop_command() {
             i="path:."
         fi
     fi
-    echo "nix develop $i --ignore-env --impure --keep VERBOSE --keep LOGRUN_PID --keep LOGRUN_MOVE_FILE --command"
+    # --ignore-env gives the shell its own HOME. Point ccache at the user's
+    # config so that all workspaces share one cache.
+    echo "env CCACHE_CONFIGPATH=${HOME:A}/.config/ccache/ccache.conf nix develop $i --ignore-env --impure --keep VERBOSE --keep LOGRUN_PID --keep LOGRUN_MOVE_FILE --keep CCACHE_CONFIGPATH --command"
 }
 
 set -x

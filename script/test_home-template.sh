@@ -299,25 +299,39 @@ R="$TMP/repo-link"
 mkdir -p "$R"
 cd "$R" || exit 1
 jj git init >/dev/null 2>&1
+htl() { HOME="$TMP/link-home" XDG_STATE_HOME="$TMP/state-link" "$HT" "$@"; }
 printf 'real=%s/local/link-home/a\nlink=%s/link-home/b\n' "$TMP" "$TMP" >paths.conf
-HOME="$TMP/link-home" XDG_STATE_HOME="$TMP/state-link" "$HT" capture >"$TMP/out" 2>"$TMP/err"
+htl capture >"$TMP/out" 2>"$TMP/err"
 rc=$?
 check "symlinked home: capture exits 0" '[ $rc -eq 0 ]'
 check "symlinked home: real path and link path become the token" \
     '[ "$(cat paths.conf.home-template)" = "$(printf "real=@HOME@/a\nlink=@HOME@/b")" ]'
 rm paths.conf
-HOME="$TMP/link-home" XDG_STATE_HOME="$TMP/state-link" "$HT" render >"$TMP/out" 2>"$TMP/err"
+htl render >"$TMP/out" 2>"$TMP/err"
 check "symlinked home: render writes \$HOME" \
     '[ "$(cat paths.conf)" = "$(printf "real=%s/link-home/a\nlink=%s/link-home/b" "$TMP" "$TMP")" ]'
-HOME="$TMP/link-home" XDG_STATE_HOME="$TMP/state-link" "$HT" capture >"$TMP/out" 2>"$TMP/err"
+htl capture >"$TMP/out" 2>"$TMP/err"
 rc=$?
 check "symlinked home: capture after render changes nothing" \
     '[ $rc -eq 0 ] && [ ! -s "$TMP/out" ] && [ ! -s "$TMP/err" ]'
 
+mkdir -p ccache.configsymlink
+ccache_conf=ccache.configsymlink/ccache.conf
+printf 'cache_dir = %s/.cache/ccache\nbase_dir = %s\n' "$TMP/local/link-home" "$TMP/local/link-home" >"$ccache_conf"
+cp "$ccache_conf" "$TMP/expected-ccache.conf"
+htl capture >"$TMP/out" 2>"$TMP/err"
+check "ccache: capture replaces both physical paths" \
+    '[ "$(cat "$ccache_conf.home-template")" = "$(printf "cache_dir = @HOME@/.cache/ccache\nbase_dir = @HOME@\n")" ]'
+rm "$ccache_conf"
+htl render >"$TMP/out" 2>"$TMP/err"
+check "ccache: a fresh render uses the physical home" 'cmp -s "$ccache_conf" "$TMP/expected-ccache.conf"'
+printf 'cache_dir = %s/.cache/ccache\nbase_dir = %s\n' "$TMP/link-home" "$TMP/link-home" >"$ccache_conf"
+htl render >"$TMP/out" 2>"$TMP/err"
+check "ccache: render corrects an existing config with the symlink path" 'cmp -s "$ccache_conf" "$TMP/expected-ccache.conf"'
+
 # --- TOML keys with a symlinked home --------------------------------------------
 # Codex finds project keys with the real path and hook keys with the link. The live
 # file must have each key in both forms, and the template must have it one time.
-htl() { HOME="$TMP/link-home" XDG_STATE_HOME="$TMP/state-link" "$HT" "$@"; }
 toml_valid() { python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$1"; }
 L="$TMP/link-home"
 RL="$TMP/local/link-home"
