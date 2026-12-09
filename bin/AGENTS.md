@@ -124,6 +124,12 @@ No NOPASSWD sudoers entry needed: one prompt per VPN session (the client's own),
 
 `zellij-cycle` — wraps `zellij attach --create` in a loop. On detach, cycles to the next active session. Supports session names with spaces. Numeric argument (e.g. `1`, `2`) attaches to the Nth existing session instead of a named one. Xmonad scratchpads now launch `zmx-select` instead (see `xwindow/AGENTS.md`).
 
+## Trash Browser
+
+`trash-browse [query]` searches GIO Trash by name, original path, or deletion date, newest first. The fzf preview shows metadata and a text excerpt, directory entries, the first bytes of a binary file, or a symbolic link's target. `Ctrl-R` restores the selected item to its original location and keeps the search text. An occupied destination leaves the item in Trash. `Enter` prints its `trash:///` URI. `Ctrl-/` changes the preview layout.
+
+The script uses the system Python and GIO bindings to match the desktop's GVfs service. Run `/usr/bin/python3 bin/test_trash_browse.py` to exercise the picker in a private Trash.
+
 ## zmx session picker
 
 `zmx-select` sets `_ZMX_SELECT_MODE` on its Ghostty window to `picker` or `attached`. An Alt hold for that scratchpad sends `Ctrl+\` to the attached client or to the picker. The initial picker stays open until it has a session to recall.

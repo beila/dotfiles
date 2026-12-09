@@ -1,0 +1,172 @@
+#!/usr/bin/env -S -u GI_TYPELIB_PATH /usr/bin/python3
+"""Browse GIO Trash. Enter prints the selected URI. Ctrl-R restores the item."""
+
+import argparse
+import codecs
+from contextlib import closing
+from itertools import islice
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+from gi.repository import Gio, GLib
+
+
+LIST_ATTRS = "standard::name,standard::display-name,trash::orig-path,trash::deletion-date"
+DETAIL_ATTRS = f"{LIST_ATTRS},standard::type,standard::content-type,standard::size,standard::symlink-target,time::modified"
+NO_FOLLOW = Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS
+DIRECTORY_LIMIT = 60
+BYTE_LIMIT = 16 * 1024
+LINE_LIMIT = 80
+
+
+def visible(text):
+    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+
+
+def byte_path(info, attribute):
+    # GIO escapes each non-ASCII byte and each backslash. Preserve the original filename bytes.
+    escaped = info.get_attribute_as_string(attribute) or ""
+    return os.fsdecode(codecs.escape_decode(escaped.encode("ascii"))[0])
+
+
+def deletion_time(info):
+    return (info.get_attribute_string("trash::deletion-date") or "").replace("T", " ", 1)
+
+
+def trash_rows():
+    trash = Gio.File.new_for_uri("trash:///")
+    rows = []
+    with closing(trash.enumerate_children(LIST_ATTRS, NO_FOLLOW)) as entries:
+        for info in entries:
+            uri = entries.get_child(info).get_uri()
+            original = byte_path(info, "trash::orig-path")
+            name = Path(original).name if original else info.get_display_name()
+            deleted = deletion_time(info)
+            row = f"{uri}\t{visible(name)}  {deleted}  {visible(original)}\n"
+            rows.append((deleted, row))
+    rows.sort(key=lambda entry: entry[0], reverse=True)
+    return "".join(row for _, row in rows)
+
+
+def restore_item(uri):
+    item = Gio.File.new_for_uri(uri)
+    try:
+        original = byte_path(item.query_info("trash::orig-path", NO_FOLLOW), "trash::orig-path")
+        if not os.path.isabs(original):
+            return "Restore failed: the original path is unavailable."
+        os.makedirs(os.path.dirname(original), exist_ok=True)
+        item.move(Gio.File.new_for_path(original), Gio.FileCopyFlags.NOFOLLOW_SYMLINKS)
+    except GLib.Error as error:
+        if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.EXISTS):
+            return "Restore failed: the original path is occupied."
+        return f"Restore failed: {visible(error.message)}"
+    except OSError as error:
+        return f"Restore failed: {visible(str(error))}"
+    return f"Restored to {visible(original)}"
+
+
+def browse(query):
+    keys = "Ctrl-R restores · Enter prints URI · Ctrl-/ changes preview"
+    notice = ""
+    while True:
+        rows = trash_rows()
+        if not rows:
+            print((notice + "\n" if notice else "") + "Trash is empty.", file=sys.stderr)
+            return 0
+        picker = subprocess.run(
+            [
+                "fzf", "--layout=reverse", "--no-multi", r"--delimiter=\t",
+                "--with-nth=2", "--accept-nth=1", "--prompt=Trash> ", "--query", query,
+                "--expect=ctrl-r", "--print-query", "--header", f"{keys}\n{notice}".rstrip(),
+                "--preview", f"{shlex.quote(str(Path(__file__).resolve()))} --preview {{1}}",
+                "--preview-window=right,55%,wrap,<90(down,55%,wrap)",
+                "--bind=ctrl-/:change-preview-window(down,55%,wrap|hidden|)",
+            ],
+            input=rows, stdout=subprocess.PIPE, text=True,
+        )
+        if picker.returncode:
+            return picker.returncode
+        query, key, uri = picker.stdout.removesuffix("\n").split("\n", 2)
+        if key != "ctrl-r":
+            print(uri)
+            return 0
+        notice = restore_item(uri)
+
+
+def directory_preview(item):
+    attrs = "standard::name,standard::display-name,standard::type"
+    with closing(item.enumerate_children(attrs, NO_FOLLOW)) as entries:
+        children = list(islice(entries, DIRECTORY_LIMIT + 1))
+    print("\nDirectory contents")
+    if not children:
+        print("(empty)")
+        return
+    suffixes = {Gio.FileType.DIRECTORY: "/", Gio.FileType.SYMBOLIC_LINK: "@"}
+    for child in sorted(children[:DIRECTORY_LIMIT], key=lambda info: info.get_display_name().casefold()):
+        print(visible(child.get_display_name()) + suffixes.get(child.get_file_type(), ""))
+    if len(children) > DIRECTORY_LIMIT:
+        print("… more entries")
+
+
+def file_preview(item, size):
+    with closing(item.read()) as stream:
+        data = stream.read_bytes(BYTE_LIMIT).get_data()
+    if not data:
+        print("\n(empty file)")
+        return
+    truncated = len(data) < size
+    try:
+        text = codecs.getincrementaldecoder("utf-8-sig")().decode(data, final=not truncated)
+    except UnicodeDecodeError:
+        text = None
+    if text is None or b"\0" in data:
+        print("\nBinary · first bytes (hex)")
+        for offset in range(0, min(64, len(data)), 16):
+            print(data[offset:offset + 16].hex(" "))
+        return
+    print("\nContents")
+    lines = text.expandtabs(4).splitlines()
+    for line in lines[:LINE_LIMIT]:
+        print(visible(line))
+    if truncated or len(lines) > LINE_LIMIT:
+        print("… preview truncated")
+
+
+def preview(uri):
+    item = Gio.File.new_for_uri(uri)
+    info = item.query_info(DETAIL_ATTRS, NO_FOLLOW)
+    kind = info.get_file_type()
+    mime = info.get_content_type()
+    print(f"Original   {visible(byte_path(info, 'trash::orig-path')) or 'unknown'}")
+    print(f"Deleted    {deletion_time(info) or 'unknown'}")
+    print(f"Type       {Gio.content_type_get_description(mime)} ({mime})" if mime
+          else f"Type       {kind.value_nick}")
+    if kind == Gio.FileType.REGULAR:
+        size = info.get_size()
+        print(f"Size       {GLib.format_size(size)}" + (f" ({size:,} bytes)" if size >= 1000 else ""))
+    modified = info.get_modification_date_time()
+    if modified:
+        print(f"Modified   {modified.to_local().format('%Y-%m-%d %H:%M:%S')}")
+    if kind == Gio.FileType.DIRECTORY:
+        directory_preview(item)
+    elif kind == Gio.FileType.REGULAR:
+        file_preview(item, info.get_size())
+    elif kind == Gio.FileType.SYMBOLIC_LINK:
+        print(f"Target     {visible(byte_path(info, 'standard::symlink-target')) or 'unknown'}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("query", nargs="?", default="", help="initial search text")
+    parser.add_argument("--preview", metavar="URI", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    try:
+        if args.preview:
+            preview(args.preview)
+        else:
+            sys.exit(browse(args.query))
+    except (GLib.Error, OSError) as error:
+        sys.exit(f"trash-browse: {visible(str(error))}")

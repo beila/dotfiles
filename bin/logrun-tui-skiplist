@@ -12,6 +12,7 @@ jjui
 c
 tmux
 zmx-select
+trash-browse
 ls|fzf
 weathr
 bat
