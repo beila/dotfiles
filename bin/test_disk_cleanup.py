@@ -41,7 +41,7 @@ class PressureTests(unittest.TestCase):
         failed = Mock(side_effect=OSError("busy"))
         first, second, unnecessary = Mock(), Mock(), Mock()
         cleaners = list(zip(["failed", "first", "second", "unnecessary"], [failed, first, second, unnecessary]))
-        readings = [(100, value) for value in (5, 5, 5, 5, 12, 12, 21, 21)]
+        readings = [(100, value) for value in (5, 5, 5, 5, 12, 12, 21)]
         with patch.object(cleanup, "space", side_effect=readings), patch.object(cleanup, "report"):
             self.assertTrue(cleanup.collect("/", cleaners, 10, 20, False))
         first.assert_called_once_with(15, 20)
@@ -78,7 +78,7 @@ class PressureTests(unittest.TestCase):
             yield
         trash = Mock()
         with patch.object(cleanup, "trash_sources", return_value=[("trash", trash)]), \
-                patch.object(cleanup, "space", side_effect=[(100, n) for n in (5, 5, 21, 21)]), \
+                patch.object(cleanup, "space", side_effect=[(100, n) for n in (5, 5, 21)]), \
                 patch.object(cleanup, "report"):
             actions = cleanup.actions_for(path, device, later_cleaners())
             self.assertTrue(cleanup.collect(path, actions, 10, 20, False))
@@ -110,8 +110,34 @@ class PressureTests(unittest.TestCase):
         with patch.object(cleanup, "query", return_value="size: 3000\nsize-pack: 10000"), \
                 patch.object(cleanup, "space", return_value=(10**9, 1024)), \
                 patch.object(cleanup, "report"), patch.object(cleanup, "run") as run:
-            cleanup.git_gc("/repo", "/repo/.git/objects", 1024, 2048)
+            cleanup.repo_gc("/repo", "/repo/.git/objects", 1024, 2048)
             run.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("jj") and shutil.which("git"), "needs jj and Git")
+    def test_jj_gc_keeps_history_and_skips_repeat_repacks(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, XDG_CACHE_HOME=tmp,
+                XDG_CONFIG_HOME=tmp, XDG_STATE_HOME=tmp, GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="example.test", GIT_CONFIG_VALUE_0="preserved"):
+            root = Path(tmp)
+            repo = root / "colocated"
+            subprocess.run(["jj", "--quiet", "git", "init", "--colocate", repo], check=True)
+            objects = repo / ".git/objects"
+            (repo / "pending").touch()
+            actions = [(name, action) for path, name, action in cleanup.git_sources([repo]) if path == objects]
+            self.assertEqual([f"jj GC for {repo}"], [name for name, _ in actions])
+            op = ["jj", "--ignore-working-copy", "-R", repo, "op", "log", "--no-graph", "-T", "id"]
+            before = subprocess.check_output(op)
+            with patch.object(cleanup, "run", wraps=cleanup.run) as run:
+                action = actions[0][1]
+                action(1, 2)
+                action(1, 2)
+                run.assert_called_once()
+                self.assertEqual(("jj", "--ignore-working-copy", "-R", repo, "util", "gc"), run.call_args.args)
+                self.assertGreater(int(run.call_args.kwargs["GIT_CONFIG_COUNT"]), 1)
+                self.assertNotIn("GIT_CONFIG_KEY_0", run.call_args.kwargs)
+            self.assertEqual(before, subprocess.check_output(op))
+            self.assertTrue((repo / "pending").exists())
+            self.assertEqual(b"", subprocess.check_output(["jj", "--ignore-working-copy", "-R", repo, "file", "list"]))
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("git", "jj", "plocate", "updatedb")),
                          "needs Git, jj and plocate")
@@ -132,7 +158,7 @@ class PressureTests(unittest.TestCase):
             explicit = root / "explicit"
 
             def fixture_stores():
-                return [objects for objects, _, _ in cleanup.git_sources([explicit]) if root in objects.parents]
+                return [(objects, name) for objects, name, _ in cleanup.git_sources([explicit]) if root in objects.parents]
 
             with patch.dict(os.environ, HOME=str(home), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
                             GIT_CONFIG_NOSYSTEM="1", XDG_CONFIG_HOME=str(home / ".config"),
@@ -145,6 +171,8 @@ class PressureTests(unittest.TestCase):
                 subprocess.run(["git", "-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.com",
                                 "commit", "-q", "--allow-empty", "-m", "init"], check=True)
                 subprocess.run(["git", "-C", checkout, "worktree", "add", "-q", "--detach", home / "linked"], check=True)
+                subprocess.run(["jj", "--quiet", "git", "init", "--colocate", checkout], check=True)
+                subprocess.run(["jj", "--quiet", "-R", checkout, "workspace", "add", home / "jj-linked"], check=True)
                 subprocess.run(["jj", "--quiet", "git", "init", "--no-colocate", detached], check=True)
                 subprocess.run(["git", "config", "--global", "maintenance.repo", str(registered)], check=True)
                 subprocess.run(["updatedb", "--config-file", os.devnull, "--database-root", home,
@@ -154,9 +182,20 @@ class PressureTests(unittest.TestCase):
 
                 jj_objects = Path(cleanup.query("jj", "--ignore-working-copy", "-R", detached, "git", "root")) / "objects"
                 expected = [repo / ".git/objects" for repo in (checkout, subrepo, registered, explicit)]
-                self.assertCountEqual(fixture_stores(), [*expected, jj_objects, separate_store / "objects"])
+                stores = fixture_stores()
+                self.assertCountEqual([objects for objects, _ in stores], [*expected, jj_objects, separate_store / "objects"])
+                names = dict(stores)
+                self.assertTrue(names[checkout / ".git/objects"].startswith("jj GC for "))
+                self.assertEqual(names[jj_objects], f"jj GC for {detached}")
+                self.assertEqual(names[subrepo / ".git/objects"], f"Git GC for {subrepo}")
+
+                subprocess.run(["jj", "--quiet", "git", "init", "--git-repo", checkout, home / "second-jj"], check=True)
+                shared = checkout / ".git/objects"
+                collectors = [name for objects, name, _ in cleanup.git_sources([home / "second-jj"]) if objects == shared]
+                self.assertEqual([f"Git GC for shared store {checkout / '.git'}"], collectors)
                 db.unlink()
-                self.assertCountEqual(fixture_stores(), [repo / ".git/objects" for repo in (registered, explicit)])
+                self.assertCountEqual([objects for objects, _ in fixture_stores()],
+                                      [repo / ".git/objects" for repo in (registered, explicit)])
 
     @unittest.skipUnless(shutil.which("trash-empty"), "needs trash-cli")
     def test_trash_uses_deletion_date_and_keeps_recent_files(self):

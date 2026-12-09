@@ -3,9 +3,11 @@
 
 import argparse
 import fcntl
+import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import syslog
@@ -85,18 +87,36 @@ def trim_docker_builder(docker, deficit, _target):
             return
 
 
-def git_gc(repo, objects, _deficit, _target):
-    counts = dict(line.split(": ", 1) for line in query("git", "-C", repo, "count-objects", "-v").splitlines()
+def repo_gc(git_dir, objects, _deficit, _target, *, workspace=None):
+    if workspace is not None:
+        # A full repack can take hours. Keep the retry limit across watcher restarts.
+        cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "disk-cleanup/jj-gc"
+        store = objects.stat()
+        stamp = cache / f"{store.st_dev}-{store.st_ino}"
+        if stamp.exists() and 0 <= time.time() - stamp.stat().st_mtime < 86400:
+            return
+    counts = dict(line.split(": ", 1) for line in query("git", "-C", git_dir, "count-objects", "-v").splitlines()
                   if ": " in line)
     packed_size = (int(counts["size"]) + int(counts["size-pack"])) * 1024
     # Git writes the new pack before it removes the old one.
     if space(objects)[1] < packed_size + 256 * 1024 ** 2:
-        report(f"Skipping Git GC for {repo}: insufficient repack space")
+        report(f"Skipping GC for {workspace or git_dir}: insufficient repack space")
         return
-    run("git", "-C", repo, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
-        "-c", "gc.pruneExpire=never", "-c", "gc.reflogExpire=never",
-        "-c", "gc.reflogExpireUnreachable=never", "-c", "gc.worktreePruneExpire=never",
-        "gc", "--auto", "--no-prune")
+    # Pass the retention settings to Git even when jj starts it.
+    options = {"gc.autoDetach": "false", "maintenance.autoDetach": "false", "gc.reflogExpire": "never",
+               "gc.reflogExpireUnreachable": "never", "gc.worktreePruneExpire": "never"}
+    start = int(os.environ.get("GIT_CONFIG_COUNT", 0))
+    env = {"GIT_CONFIG_COUNT": str(start + len(options))}
+    for index, (key, value) in enumerate(options.items(), start):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    if workspace is None:
+        run("git", "-C", git_dir, "-c", "gc.pruneExpire=never", "gc", "--auto", "--no-prune", **env)
+        return
+
+    stamp.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp.touch()
+    run("jj", "--ignore-working-copy", "-R", workspace, "util", "gc", **env)
 
 
 def indexed_git_repos():
@@ -104,36 +124,184 @@ def indexed_git_repos():
     if not database.is_file() or not shutil.which("plocate"):
         return
     markers = query("bash", DOTFILES / "script/lib/repo-markers", database, timeout=None)
-    jj = shutil.which("jj")
     for name in markers.split("\0")[:-1]:
         marker = Path(name)
         if marker.name == ".git":
             # A stale index entry must not select a parent repository.
             if marker.is_file() or (marker / "HEAD").is_file():
                 yield marker.parent
-        elif jj and marker.is_dir():
-            store = query(jj, "--ignore-working-copy", "--no-integrate-operation", "-R", marker.parent, "git", "root")
-            if store:
-                yield Path(store)
+        elif marker.is_dir():
+            yield marker.parent
+
+
+def repo_root(path):
+    if path.is_dir():
+        path = path.resolve()
+        for root in (path, *path.parents):
+            if (root / ".jj").is_dir() or (root / ".git").exists():
+                return root
+            if (root / "HEAD").is_file() and (root / "objects").is_dir():
+                return root
+    return None
+
+
+def git_objects(directory):
+    path = query("git", "-C", directory, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    return Path(path).resolve() if path else None
 
 
 def git_sources(repos):
+    if not shutil.which("git"):
+        return
     registered = query("git", "config", "--global", "--null", "--path", "--get-all", "maintenance.repo")
     candidates = [DOTFILES, DOTFILES / "private-dotfiles", DOTFILES / "work-dotfiles",
                   *repos, *map(Path, registered.split("\0")[:-1])]
-    seen = set()
-    for repo in chain(dict.fromkeys(candidates), indexed_git_repos()):
-        if not repo.is_dir():
+    roots = dict.fromkeys(chain(filter(None, map(repo_root, candidates)), indexed_git_repos()))
+    jj = shutil.which("jj")
+    workspaces = {}
+    plain = []
+    for root in roots:
+        marker = root / ".jj/repo"
+        if jj and marker.is_file():
+            try:
+                marker = marker.parent / os.fsdecode(marker.read_bytes())
+            except OSError:
+                continue
+        if jj and marker.is_dir():
+            workspaces.setdefault(marker.resolve(), root)
+        elif not (root / ".jj").is_dir() or (root / ".git").exists():
+            plain.append(root)
+
+    owners = {}
+    for workspace in workspaces.values():
+        git_dir = query(jj, "--ignore-working-copy", "--no-integrate-operation", "-R", workspace, "git", "root")
+        if git_dir and (objects := git_objects(git_dir)):
+            owners.setdefault(objects, []).append((workspace, git_dir))
+        elif (workspace / ".git").exists():
+            plain.append(workspace)
+    for objects, stores in owners.items():
+        workspace, git_dir = stores[0]
+        if len(stores) == 1:
+            yield objects, f"jj GC for {workspace}", partial(repo_gc, git_dir, objects, workspace=workspace)
+        else:
+            # Independent jj repositories can protect different commits in the same Git store.
+            yield objects, f"Git GC for shared store {git_dir}", partial(repo_gc, git_dir, objects)
+
+    seen = set(owners)
+    for repo in plain:
+        objects = git_objects(repo)
+        if objects and objects not in seen:
+            seen.add(objects)
+            yield objects, f"Git GC for {repo}", partial(repo_gc, repo, objects)
+
+
+def build_paths(home):
+    database = home / ".cache/plocate.db"
+    if database.is_file() and shutil.which("plocate"):
+        found = subprocess.run(["plocate", "-d", database, "-0", "-b", "build*"], capture_output=True)
+        if found.returncode == 0 or (found.returncode == 1 and not found.stderr):
+            return os.fsdecode(found.stdout).split("\0")[:-1]
+    return query("fd", "--hidden", "--no-ignore", "--type", "d", "--print0",
+                 "--exclude", ".git", "--exclude", ".jj", "^build(_|$)", home, timeout=None).split("\0")[:-1]
+
+
+def mount_points():
+    # A bind mount can share its device number with the build directory.
+    mounts = Path("/proc/self/mountinfo").read_bytes().splitlines()
+    return {Path(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), row.split()[4])))
+            for row in mounts}
+
+
+def build_stamp(path, mounts):
+    root = path.lstat()
+    if not stat.S_ISDIR(root.st_mode) or path.resolve() != path or any(m.is_relative_to(path) for m in mounts):
+        return None
+    latest = root.st_mtime_ns
+    pending = [path]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.name in (".git", ".jj") or (entry.name == "HEAD" and Path(entry.path).with_name("objects").is_dir()):
+                    return None
+                info = entry.stat(follow_symlinks=False)
+                latest = max(latest, info.st_mtime_ns)
+                if stat.S_ISDIR(info.st_mode):
+                    if info.st_dev != root.st_dev:
+                        return None
+                    pending.append(entry.path)
+    return root.st_dev, root.st_ino, latest
+
+
+def ignored_build_command(path, env):
+    repo = repo_root(path.parent)
+    if not repo or not path.is_relative_to(repo):
+        return None
+    relative = str(path.relative_to(repo))
+    git_dir = repo / ".git"
+    if (repo / ".jj").is_dir():
+        jj = ["jj", "--ignore-working-copy", "--no-integrate-operation", "-R", repo]
+        if not git_dir.exists():
+            backing = subprocess.run([*jj, "git", "root"], env=env, capture_output=True, check=True)
+            git_dir = Path(os.fsdecode(backing.stdout).removesuffix("\n"))
+        # A jj workspace can track files that are absent from the Git index.
+        fileset = "root:" + json.dumps(relative, ensure_ascii=False)
+        tracked = subprocess.run([*jj, "file", "list", "-T", '"x"', "--", fileset],
+                                 env=env, capture_output=True, check=True)
+        if tracked.stdout:
+            return None
+    git = ["git", "-C", repo, "--literal-pathspecs", f"--git-dir={git_dir}", f"--work-tree={repo}"]
+    quiet = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if (subprocess.run([*git, "check-ignore", "-q", "--", relative], **quiet).returncode == 0 and
+            subprocess.run([*git, "ls-files", "--error-unmatch", "--", relative], **quiet).returncode == 1):
+        return [*git, "clean", "-fdX", "--", relative]
+    return None
+
+
+def clean_build(path, expected, env, _deficit, target):
+    if build_stamp(path, mount_points()) == expected:
+        command = ignored_build_command(path, env)
+        if command and space(path)[1] < target:
+            subprocess.run(command, env=env, stdin=subprocess.DEVNULL, check=True)
+
+
+def build_actions(device):
+    if not shutil.which("git"):
+        return
+    home = Path.home()
+    base = home.resolve()
+    trash = (Path(os.environ.get("XDG_DATA_HOME", base / ".local/share")) / "Trash").resolve()
+    protected = {".git", ".jj", ".Trash", f".Trash-{os.getuid()}"}
+    paths = set()
+    for name in build_paths(home):
+        path = Path(name)
+        if path.is_relative_to(home):
+            path = base / path.relative_to(home)
+        if ((path.name == "build" or path.name.startswith("build_")) and path != base and path.is_relative_to(base)
+                and not path.is_relative_to(trash) and not protected.intersection(path.relative_to(base).parts)):
+            paths.add(path)
+    # A caller in a Git hook can inherit the index and worktree of another repository.
+    local_vars = query("git", "rev-parse", "--local-env-vars").splitlines()
+    env = {key: value for key, value in os.environ.items() if key not in local_vars}
+    mounts = mount_points()
+    eligible = {}
+    for path in sorted(paths):
+        if any(parent in eligible for parent in path.parents):
             continue
-        path = query("git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-        if path:
-            objects = Path(path).resolve()
-            if objects not in seen:
-                seen.add(objects)
-                yield objects, f"Git GC for {repo}", partial(git_gc, repo, objects)
+        try:
+            info = path.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_dev != device or path.resolve() != path
+                    or not ignored_build_command(path, env)):
+                continue
+            stamp = build_stamp(path, mounts)
+            if stamp:
+                eligible[path] = stamp
+        except (OSError, subprocess.CalledProcessError):
+            continue
+    for path, stamp in sorted(eligible.items(), key=lambda item: item[1][2]):
+        yield f"ignored build directory {path}", partial(clean_build, path, stamp, env)
 
 
-def available_sources(repos):
+def available_sources():
     if shutil.which("uv"):
         cache = query("uv", "cache", "dir")
         if cache:
@@ -167,10 +335,6 @@ def available_sources(repos):
         root = query("ccache", "-k", "cache_dir")
         if root and Path(root).is_absolute():
             yield Path(root), "least recently used ccache entries", partial(trim_ccache, root)
-
-    if shutil.which("git"):
-        yield from git_sources(repos)
-
 
 def trash_sources(path):
     if not shutil.which("trash-empty"):
@@ -236,11 +400,17 @@ def cleanup_lock(dry_run):
         yield True
 
 
-def actions_for(path, device, sources):
-    yield from trash_sources(path)
+def on_device(device, sources):
     for root, name, action in sources:
         if root.is_dir() and root.stat().st_dev == device:
             yield name, action
+
+
+def actions_for(path, device, sources, repositories):
+    yield from trash_sources(path)
+    yield from on_device(device, sources)
+    yield from build_actions(device)
+    yield from on_device(device, repositories)
 
 
 def filesystem_limits(paths, args):
@@ -270,7 +440,7 @@ def watch(disks, args):
                 raise OSError(f"watched filesystem changed at {path}")
             with cleanup_lock(args.dry_run) as acquired:
                 if acquired:
-                    actions = actions_for(path, device, available_sources(args.repo))
+                    actions = actions_for(path, device, available_sources(), git_sources(args.repo))
                     reached = collect(path, actions, low, target, args.dry_run)
                     if not reached or args.dry_run:
                         retry_at[device] = time.monotonic() + 60
@@ -288,7 +458,7 @@ def main():
     parser.add_argument("--target", default=os.getenv("DISK_CLEANUP_TARGET"),
                         help="stop at this free space (default: 10%%, capped at 20 GiB)")
     parser.add_argument("--path", action="append", type=Path, help="check only the filesystem containing PATH (repeatable)")
-    parser.add_argument("--repo", action="append", default=[], type=Path, help="include this repository in Git GC")
+    parser.add_argument("--repo", action="append", default=[], type=Path, help="include this jj or Git repository in GC")
     args = parser.parse_args()
     syslog.openlog("disk-cleanup")
     data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
@@ -301,14 +471,16 @@ def main():
     with cleanup_lock(args.dry_run) as acquired:
         if not acquired:
             return 0
-        sources = None
+        sources = repositories = None
         if not args.path:
-            sources = list(available_sources(args.repo))
-            paths.extend(root for root, _, _ in sources if root.is_dir())
+            sources = list(available_sources())
+            repositories = list(git_sources(args.repo))
+            paths.extend(root for root, _, _ in chain(sources, repositories) if root.is_dir())
         results = []
         for device, (path, low, target) in filesystem_limits(paths, args).items():
-            candidates = available_sources(args.repo) if sources is None else sources
-            results.append(collect(path, actions_for(path, device, candidates), low, target, args.dry_run))
+            caches = available_sources() if sources is None else sources
+            repos = git_sources(args.repo) if repositories is None else repositories
+            results.append(collect(path, actions_for(path, device, caches, repos), low, target, args.dry_run))
         return 0 if all(results) else 1
 
 
