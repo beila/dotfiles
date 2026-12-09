@@ -9,7 +9,10 @@ import shutil
 import subprocess
 import sys
 import syslog
+import time
+from contextlib import contextmanager
 from functools import partial
+from itertools import chain
 from pathlib import Path
 
 
@@ -117,9 +120,9 @@ def indexed_git_repos():
 def git_sources(repos):
     registered = query("git", "config", "--global", "--null", "--path", "--get-all", "maintenance.repo")
     candidates = [DOTFILES, DOTFILES / "private-dotfiles", DOTFILES / "work-dotfiles",
-                  *repos, *map(Path, registered.split("\0")[:-1]), *indexed_git_repos()]
+                  *repos, *map(Path, registered.split("\0")[:-1])]
     seen = set()
-    for repo in dict.fromkeys(candidates):
+    for repo in chain(dict.fromkeys(candidates), indexed_git_repos()):
         if not repo.is_dir():
             continue
         path = query("git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
@@ -206,35 +209,41 @@ def collect(path, actions, low, target, dry_run):
             action(target - free, target)
         except (OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
             report(f"{name}: {error}")
-    free = space(path)[1]
+        free = space(path)[1]
+        if free >= target:
+            break
+    else:
+        free = space(path)[1]
     report(f"{path}: {free / GIB:.2f} GiB free after cleanup (target {target / GIB:.2f} GiB)")
     return free >= target
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="show thresholds and available cleaners")
-    parser.add_argument("--low", default=os.getenv("DISK_CLEANUP_LOW"),
-                        help="start below this free space (default: 5%%, capped at 10 GiB)")
-    parser.add_argument("--target", default=os.getenv("DISK_CLEANUP_TARGET"),
-                        help="stop at this free space (default: 10%%, capped at 20 GiB)")
-    parser.add_argument("--path", action="append", type=Path, help="check only the filesystem containing PATH (repeatable)")
-    parser.add_argument("--repo", action="append", default=[], type=Path, help="include this repository in Git GC")
-    args = parser.parse_args()
-    syslog.openlog("disk-cleanup")
-    if not args.dry_run:
-        runtime = Path(f"/run/user/{os.getuid()}")
-        lock_dir = runtime if runtime.is_dir() else Path.home() / ".cache"
-        lock_dir.mkdir(mode=0o700, exist_ok=True)
-        lock = os.open(lock_dir / "disk-cleanup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+@contextmanager
+def cleanup_lock(dry_run):
+    if dry_run:
+        yield True
+        return
+    runtime = Path(f"/run/user/{os.getuid()}")
+    lock_dir = runtime if runtime.is_dir() else Path.home() / ".cache"
+    lock_dir.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(lock_dir / "disk-cleanup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return 0
-    sources = list(available_sources(args.repo))
-    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-    paths = args.path or [Path.home(), Path("/"), *([data] if data.is_dir() else []),
-                          *(path for path, _, _ in sources if path.is_dir())]
+            yield False
+            return
+        yield True
+
+
+def actions_for(path, device, sources):
+    yield from trash_sources(path)
+    for root, name, action in sources:
+        if root.is_dir() and root.stat().st_dev == device:
+            yield name, action
+
+
+def filesystem_limits(paths, args):
     disks = {}
     for path in paths:
         device = path.stat().st_dev
@@ -244,15 +253,63 @@ def main():
         low = threshold(args.low, capacity, 5, 10)
         target = threshold(args.target, capacity, 10, 20)
         if not 0 < low < target <= capacity:
-            parser.error(f"{path}: require 0 < low < target <= filesystem size")
-        disks[device] = (path, list(trash_sources(path)), low, target)
-    for path, name, action in sources:
-        if path.is_dir():
-            device = path.stat().st_dev
-            if device in disks:
-                disks[device][1].append((name, action))
-    results = [collect(*disk, args.dry_run) for disk in disks.values()]
-    return 0 if all(results) else 1
+            raise ValueError(f"{path}: require 0 < low < target <= filesystem size")
+        disks[device] = (path, low, target)
+    return disks
+
+
+def watch(disks, args):
+    deadline = time.monotonic() + args.watch if args.watch else float("inf")
+    retry_at = {}
+    while time.monotonic() < deadline:
+        for device, (path, low, target) in disks.items():
+            if time.monotonic() < retry_at.get(device, 0) or space(path)[1] >= low:
+                continue
+            # Check the mount again before deletion. A different device can occupy this path.
+            if path.stat().st_dev != device:
+                raise OSError(f"watched filesystem changed at {path}")
+            with cleanup_lock(args.dry_run) as acquired:
+                if acquired:
+                    actions = actions_for(path, device, available_sources(args.repo))
+                    reached = collect(path, actions, low, target, args.dry_run)
+                    if not reached or args.dry_run:
+                        retry_at[device] = time.monotonic() + 60
+        time.sleep(max(0, min(1, deadline - time.monotonic())))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="show thresholds and available cleaners")
+    parser.add_argument("--watch", nargs="?", type=int, const=0, metavar="SECONDS",
+                        help="check once per second, continuously or for the specified duration")
+    parser.add_argument("--low", default=os.getenv("DISK_CLEANUP_LOW"),
+                        help="start below this free space (default: 5%%, capped at 10 GiB)")
+    parser.add_argument("--target", default=os.getenv("DISK_CLEANUP_TARGET"),
+                        help="stop at this free space (default: 10%%, capped at 20 GiB)")
+    parser.add_argument("--path", action="append", type=Path, help="check only the filesystem containing PATH (repeatable)")
+    parser.add_argument("--repo", action="append", default=[], type=Path, help="include this repository in Git GC")
+    args = parser.parse_args()
+    syslog.openlog("disk-cleanup")
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    paths = args.path or [Path.home(), Path("/"), *(p for p in (data, Path("/nix/store")) if p.is_dir())]
+    if args.watch is not None:
+        if args.watch < 0:
+            parser.error("--watch duration must be nonnegative")
+        return watch(filesystem_limits(paths, args), args)
+
+    with cleanup_lock(args.dry_run) as acquired:
+        if not acquired:
+            return 0
+        sources = None
+        if not args.path:
+            sources = list(available_sources(args.repo))
+            paths.extend(root for root, _, _ in sources if root.is_dir())
+        results = []
+        for device, (path, low, target) in filesystem_limits(paths, args).items():
+            candidates = available_sources(args.repo) if sources is None else sources
+            results.append(collect(path, actions_for(path, device, candidates), low, target, args.dry_run))
+        return 0 if all(results) else 1
 
 
 if __name__ == "__main__":

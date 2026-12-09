@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 
@@ -40,12 +41,48 @@ class PressureTests(unittest.TestCase):
         failed = Mock(side_effect=OSError("busy"))
         first, second, unnecessary = Mock(), Mock(), Mock()
         cleaners = list(zip(["failed", "first", "second", "unnecessary"], [failed, first, second, unnecessary]))
-        readings = [(100, value) for value in (5, 5, 5, 12, 21, 21)]
+        readings = [(100, value) for value in (5, 5, 5, 5, 12, 12, 21, 21)]
         with patch.object(cleanup, "space", side_effect=readings), patch.object(cleanup, "report"):
             self.assertTrue(cleanup.collect("/", cleaners, 10, 20, False))
         first.assert_called_once_with(15, 20)
         second.assert_called_once_with(8, 20)
         unnecessary.assert_not_called()
+
+    def test_watch_only_probes_space_until_pressure(self):
+        path = Path("/tmp")
+        disks = {path.stat().st_dev: (path, 10, 20)}
+        args = SimpleNamespace(watch=4, repo=[], dry_run=False)
+        now = [0]
+        samples = []
+        def sleep(seconds):
+            now[0] += seconds
+        def space(_):
+            samples.append(now[0])
+            return 100, 9 if now[0] >= 2 else 50
+        with patch.object(cleanup.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(cleanup.time, "sleep", side_effect=sleep), patch.object(cleanup, "space", side_effect=space), \
+                patch.object(cleanup, "cleanup_lock", return_value=contextlib.nullcontext(True)) as lock, \
+                patch.object(cleanup, "available_sources", return_value=[]) as discover, \
+                patch.object(cleanup, "collect", return_value=False) as collect:
+            self.assertEqual(0, cleanup.watch(disks, args))
+        self.assertEqual([0, 1, 2], samples)
+        lock.assert_called_once()
+        discover.assert_called_once()
+        collect.assert_called_once()
+
+    def test_watch_reaches_target_before_cache_discovery(self):
+        path = Path("/tmp")
+        device = path.stat().st_dev
+        def later_cleaners():
+            self.fail("enumerated cache tools after trash met the target")
+            yield
+        trash = Mock()
+        with patch.object(cleanup, "trash_sources", return_value=[("trash", trash)]), \
+                patch.object(cleanup, "space", side_effect=[(100, n) for n in (5, 5, 21, 21)]), \
+                patch.object(cleanup, "report"):
+            actions = cleanup.actions_for(path, device, later_cleaners())
+            self.assertTrue(cleanup.collect(path, actions, 10, 20, False))
+        trash.assert_called_once_with(15, 20)
 
     def test_unmet_target(self):
         with patch.object(cleanup, "space", return_value=(100, 5)), patch.object(cleanup, "report"):

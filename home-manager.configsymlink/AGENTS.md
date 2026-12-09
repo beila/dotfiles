@@ -49,6 +49,8 @@ The mount runs in the foreground under systemd, creates its mount point before s
 
 ## schedule.nix
 
+`disk-cleanup.nix` adds the optional `dotfiles.diskCleanup.enable` setting. When enabled, systemd runs `disk-cleanup --watch` as a user service. Cron starts `disk-cleanup --watch 60` each minute on hosts using that backend. Both check free space once per second while idle. The `paths`, `low`, and `target` settings override the script defaults. For example, `dotfiles.diskCleanup = { enable = true; low = "30GiB"; target = "50GiB"; };` starts recovery earlier during rapid disk use.
+
 Cross-backend scheduler. One job declaration → one of two backends, picked per host:
 
 - `dotfiles.schedule.backend = "systemd"` (default) emits `systemd.user.{services,timers}`.
