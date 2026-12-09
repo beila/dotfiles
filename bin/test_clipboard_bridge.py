@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 BRIDGE = ROOT / "bin/clipboard-bridge"
@@ -86,9 +87,9 @@ class ClipboardBridgeTest(unittest.TestCase):
             check=check,
         )
 
-    def serve(self, env=None):
+    def serve(self, env=None, *args):
         process = subprocess.Popen(
-            [str(BRIDGE), "serve", str(self.path)],
+            [str(BRIDGE), "serve", str(self.path), *args],
             env=env or self.env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -107,6 +108,48 @@ class ClipboardBridgeTest(unittest.TestCase):
                 self.fail(process.communicate()[1].decode())
             time.sleep(0.01)
         self.fail("clipboard server did not start")
+
+    def test_preview_forwards(self):
+        preview = ROOT / "bin/jc-preview"
+        calls = self.directory / "ssh-calls"
+        ssh = self.directory / "bin/ssh"
+        ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$TEST_SSH_CALLS"\n')
+        ssh.chmod(0o755)
+        control = str(self.directory / "master")
+        self.serve({**self.env, "TEST_SSH_CALLS": str(calls)}, "--ssh-control", control)
+
+        def run(*args):
+            return subprocess.check_output([preview, *args], env=self.remote_env, text=True).strip()
+
+        default = int(run("port"))
+        self.assertTrue(20000 <= default < 32000)
+        url = run()
+        self.assertEqual(url, run(str(default)))
+        self.assertEqual(run("6000"), run("6000"))
+        self.assertEqual(calls.read_text().splitlines().count("forward"), 2)
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            remote = busy.getsockname()[1]
+            local = urlsplit(run(str(remote))).port
+            self.assertNotEqual(local, remote)
+        args = calls.read_text().splitlines()
+        self.assertEqual(args[-9:], [
+            "-F", "/dev/null", "-S", control, "-O", "forward",
+            "-L", f"127.0.0.1:{local}:127.0.0.1:{remote}", "localhost",
+        ])
+        self.assertTrue(all(int(spec.split(":")[1]) >= 20000 for spec in args if spec.startswith("127.0.0.1:")))
+        for invalid in (b"0", b"65536", b"127.0.0.2:8080", b"-Oexit", b"8000\n"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(RuntimeError, "remote TCP port"):
+                    request_operation(self.path, b"F", invalid)
+        self.assertEqual(calls.read_text().splitlines(), args)
+
+    def test_preview_requires_a_live_ssh_master(self):
+        self.serve(self.env, "--ssh-control", str(self.directory / "missing"))
+        with self.assertRaisesRegex(RuntimeError, "Control socket"):
+            request_operation(self.path, b"F", b"5173")
+        self.run_bridge("copy", env=self.remote_env, data=b"still available")
+        self.assertEqual(self.clipboard.read_bytes(), b"still available")
 
     def test_native_and_remote_bytes(self):
         text = "한글 and spaces\nsecond line\n\n".encode()

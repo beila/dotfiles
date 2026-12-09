@@ -1,6 +1,7 @@
 """Share the workstation clipboard and URL handler through an SSH Unix socket."""
 
 import argparse
+import errno
 import hashlib
 import os
 import re
@@ -136,6 +137,31 @@ def open_web_url(data):
     )
 
 
+def forward_preview(control, remote_port):
+    # Browsers restrict some low ports, including 6000.
+    preferred = remote_port if remote_port >= 20000 else 20000 + remote_port
+    for attempt in range(4):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", preferred if attempt == 0 else 0))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                probe.bind(("127.0.0.1", 0))
+            local_port = probe.getsockname()[1]
+        forward = f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}"
+        result = subprocess.run(
+            ["ssh", "-F", "/dev/null", "-S", control, "-O", "forward", "-L", forward, "localhost"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT,
+        )
+        if result.returncode == 0:
+            return local_port
+        if not Path(control).is_socket():
+            break
+    detail = result.stderr.decode(errors="replace").strip()
+    raise RuntimeError(f"could not forward remote port {remote_port}: {detail}")
+
+
 def tui_socket(session):
     return session_socket(session).with_suffix(".tui.sock")
 
@@ -216,12 +242,22 @@ class ClipboardRequest(socketserver.BaseRequestHandler):
         self.request.settimeout(TIMEOUT)
         try:
             operation = self.request.recv(1)
-            if operation not in (b"C", b"P", b"I", b"O"):
+            if operation not in (b"C", b"P", b"I", b"O", b"F"):
                 raise RuntimeError("invalid clipboard operation")
             data = receive(self.request)
             if operation in (b"P", b"I") and data:
                 raise RuntimeError("paste requests cannot contain data")
-            if operation == b"O":
+            if operation == b"F":
+                if not self.server.ssh_control:
+                    raise RuntimeError("preview forwarding requires an active jc attachment")
+                if not re.fullmatch(rb"[0-9]{1,5}", data) or not 1 <= int(data) <= 65535:
+                    raise ValueError("expected a remote TCP port from 1 to 65535")
+                port = int(data)
+                ports = self.server.preview_ports
+                if port not in ports:
+                    ports[port] = forward_preview(self.server.ssh_control, port)
+                result = f"http://127.0.0.1:{ports[port]}/".encode()
+            elif operation == b"O":
                 open_web_url(data)
                 result = b""
             elif operation == b"I":
@@ -249,6 +285,7 @@ def main():
     prepare.add_argument("session")
     serve = commands.add_parser("serve", help="serve the native clipboard on a Unix socket")
     serve.add_argument("socket")
+    serve.add_argument("--ssh-control", help="use the attachment's SSH master for previews")
     commands.add_parser("active", help="check whether this shell uses a forwarded clipboard")
     route = commands.add_parser("forward-route", help="publish a forwarded TUI socket")
     route.add_argument("session")
@@ -280,6 +317,8 @@ def main():
     if args.command == "serve":
         os.umask(0o077)
         with socketserver.UnixStreamServer(args.socket, ClipboardRequest) as server:
+            server.ssh_control = args.ssh_control
+            server.preview_ports = {}
             try:
                 server.serve_forever()
             finally:

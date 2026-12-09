@@ -37,3 +37,6 @@ if it exists. Follow its additional instructions for workplace tasks.
     - Give long-running work (builds, benchmarks, investigations, reports) to a subagent. Continue a subagent that already has the context of the topic in preference to a new one.
     - Keep the main turn short: brief the subagent, state the status, and end the turn. Check and relay the result when the subagent reports.
     - Short lookups and small edits can stay in the main session.
+13. **Share remote previews through `jc`.** When serving a preview for the user from a remote `jc` session, bind the server to `127.0.0.1`. Use `~/.dotfiles/bin/jc-preview port` to choose the server port, or use the port of an existing server.
+    - Run `~/.dotfiles/bin/jc-preview PORT` in that session and give the user the exact workstation URL it prints. Append the preview path if needed. Firefox can open that URL while `jc` is connected.
+    - After a reconnect, run the helper again before sharing a link. If it fails, report the error.

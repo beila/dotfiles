@@ -165,6 +165,21 @@ existing socket owned by that user. A reconnect therefore replaces the
 endpoint without changing the persistent shell's environment. The latest
 attachment to a remote session supplies its clipboard.
 
+**Firefox previews over `jc`.** Each attachment forwards one TCP port before
+starting zmx. On the remote host, `~/.dotfiles/bin/jc-preview port` prints the
+session's default port. Bind the server to `127.0.0.1` on that port, then run
+`~/.dotfiles/bin/jc-preview` to print the URL for workstation Firefox. For a
+server already listening on a different port, `~/.dotfiles/bin/jc-preview 5173`
+forwards that port and prints its URL. Both ends use IPv4 loopback. The URL
+contains the workstation port, which can differ when a port is busy or Firefox
+restricts low ports.
+
+The workstation bridge asks the attachment's private OpenSSH master to create
+each listener. Repeated requests return the same URL during the attachment.
+Detaching closes the master and its active streams. Reconnecting restores
+the default forward for the same remote session. Run `jc-preview PORT` again
+for any additional service. Both hosts need the updated public dotfiles.
+
 `clipboard-bridge copy [FILE...]` and `paste` choose the session socket in
 SSH zmx shells and the native desktop provider elsewhere. The server always
 uses its own native provider. This supports both directions without OSC 52

@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Forward a remote loopback service and print its URL for workstation Firefox."""
+
+import argparse
+import sys
+
+from clipboard_bridge import remote_socket, request_operation
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("service", nargs="?", help="remote TCP port, or 'port' for the session's default")
+    args = parser.parse_args()
+    path = remote_socket()
+    if not path:
+        parser.exit(1, "jc-preview: run inside a remote jc session\n")
+    default_port = 20000 + int(path.stem[:8], 16) % 12000
+    if args.service == "port":
+        print(default_port)
+    else:
+        port = str(default_port) if args.service is None else args.service
+        url = request_operation(path, b"F", port.encode())
+        print(url.decode("ascii"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError) as error:
+        sys.exit(f"jc-preview: {error}")

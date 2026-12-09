@@ -24,6 +24,7 @@ clipboard_dir=
 clipboard_pid=
 clipboard_route=
 clipboard_options=()
+ssh_control=
 terminal_state=
 if [[ -t 0 ]]; then
     terminal_state=$(stty -g 2>/dev/null) || terminal_state=
@@ -62,6 +63,9 @@ set +m
 
 cleanup() {
     local status=$?
+    if [[ -n $ssh_control ]]; then
+        ssh -F /dev/null -S "$ssh_control" -O exit localhost </dev/null >/dev/null 2>&1 || true
+    fi
     kill -- "-$watcher" 2> /dev/null
     wait "$watcher" 2> /dev/null || true
     if [[ -n $clipboard_pid ]]; then
@@ -97,7 +101,8 @@ start_clipboard() {
         "~/.dotfiles/bin/clipboard-bridge prepare $remote_q" < /dev/null) || return
     [[ $remote_socket =~ ^/tmp/dotfiles-clipboard-[0-9]+/[0-9a-f]+\.sock$ ]] || return 1
     clipboard_dir=$(mktemp -d /tmp/clipboard-bridge.XXXXXXXX) || return
-    "$script_dir/clipboard-bridge" serve "$clipboard_dir/socket" &
+    "$script_dir/clipboard-bridge" serve "$clipboard_dir/socket" \
+        --ssh-control "$clipboard_dir/ssh" &
     clipboard_pid=$!
     for _ in {1..100}; do
         if [[ -S $clipboard_dir/socket ]]; then
@@ -113,9 +118,16 @@ start_clipboard() {
     return 1
 }
 
-if ! start_clipboard; then
+remote_command="exec zmx attach $remote_q zsh -l"
+if start_clipboard; then
+    ssh_control="$clipboard_dir/ssh"
+    # A browser stream can outlive the shell. Close the master when zmx exits.
+    ssh -fMN "${ssh_options[@]}" "${clipboard_options[@]}" -S "$ssh_control" \
+        -o ControlPersist=30 "$host" || exit $?
+    ssh_options+=(-S "$ssh_control" -o ControlMaster=no -o ProxyCommand=false -o ClearAllForwardings=yes)
+    remote_command="if test -x ~/.dotfiles/bin/jc-preview; then ZMX_SESSION=$remote_q ~/.dotfiles/bin/jc-preview >&2; fi; $remote_command"
+else
     printf 'zmx-remote-attach: clipboard unavailable; update dotfiles on both hosts\n' >&2
 fi
 
-ssh -t "${ssh_options[@]}" "${clipboard_options[@]}" \
-    "$host" "exec zmx attach $remote_q zsh -l"
+ssh -t "${ssh_options[@]}" "$host" "$remote_command"

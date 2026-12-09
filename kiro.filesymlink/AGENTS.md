@@ -38,6 +38,9 @@ Shared-skill symlinks: each entry points repo-relatively at `../../../.agents/sk
   including the command copied for manual `sudo` execution. The same command
   reaches the workstation clipboard in a `jc` session. Instructions prohibit
   alternative clipboard tools and require reporting bridge failures.
+  For web previews in `jc`, all three agents bind the remote service to
+  `127.0.0.1` and use `~/.dotfiles/bin/jc-preview PORT` to get the
+  workstation URL for Firefox.
 - `work-dotfiles/kiro.filesymlink/steering/amazon-builder-context-do-not-delete.md` — Amazon-internal SDE context (Brazil/CRUX/Apollo/…); kept in work-dotfiles so the public repo stays employer-agnostic.
 - `work-dotfiles/kiro.filesymlink/steering/amazon-production-safety-do-not-delete.md` — AWS production-safety rules; same rationale.
 - `work-dotfiles/kiro.filesymlink/steering/amazon-autosde-before-cr.md` — the AutoSDE pre-CR review loop. Claude also includes it from `~/.claude/CLAUDE.md`. Codex cannot include it (its `AGENTS.md` is the public `instructions.md`), so Codex learns the loop from the block message of `work-dotfiles/agent-hooks/autosde-cr-gate`, which runs as a `PreToolUse`/`preToolUse` Bash hook in Claude, Codex, and the Kiro `builder` and `default` agents.

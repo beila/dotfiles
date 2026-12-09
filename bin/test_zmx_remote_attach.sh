@@ -19,18 +19,22 @@ if [[ $* == *--stream-state* ]]; then
     printf 'prompt\t~/project\n'
     exec "$TEST_REAL_SLEEP" 30
 fi
+if [[ $* == *' -O exit '* ]]; then
+    exit 0
+fi
+if [[ $1 == -fMN ]]; then
+    for arg in "$@"; do
+        if [[ $arg == /tmp/dotfiles-clipboard-*:* ]]; then
+            local_socket=${arg#*:}
+            [[ -S $local_socket ]] || exit 97
+            printf '%s\n' "$local_socket" > "$TEST_LOCAL_SOCKET"
+        fi
+    done
+    [[ -s $TEST_LOCAL_SOCKET ]] || exit 96
+    exit "${TEST_MASTER_STATUS:-0}"
+fi
 for _ in {1..100}; do
     if [[ -f $TEST_WATCHER_PID ]]; then
-        if [[ ${TEST_NO_CLIPBOARD:-0} == 0 ]]; then
-            for arg in "$@"; do
-                if [[ $arg == /tmp/dotfiles-clipboard-*:* ]]; then
-                    local_socket=${arg#*:}
-                    [[ -S $local_socket ]] || exit 97
-                    printf '%s\n' "$local_socket" > "$TEST_LOCAL_SOCKET"
-                fi
-            done
-            [[ -s $TEST_LOCAL_SOCKET ]] || exit 96
-        fi
         exit "$TEST_SSH_STATUS"
     fi
     "$TEST_REAL_SLEEP" 0.01
@@ -54,9 +58,14 @@ for expected in 0 42 255; do
     [[ ! -e $ZMX_REMOTE_DIR/local_session.state ]]
     [[ ! -e $ZMX_REMOTE_DIR/local_session.state.tmp ]]
     rg -q -- '-t -o BatchMode=yes -o ConnectTimeout=10' "$TEST_CALLS"
-    [[ $(rg -c 'ServerAliveInterval=15 -o ServerAliveCountMax=3' "$TEST_CALLS") == 3 ]]
+    [[ $(rg -c 'ServerAliveInterval=15 -o ServerAliveCountMax=3' "$TEST_CALLS") == 4 ]]
     [[ $(rg -c 'remote\\ session' "$TEST_CALLS") == 3 ]]
     rg -q -- '-o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 -R /tmp/dotfiles-clipboard-' "$TEST_CALLS"
+    control="$(dirname -- "$(< "$TEST_LOCAL_SOCKET")")/ssh"
+    rg -Fq -- "-S $control -o ControlPersist=30 c" "$TEST_CALLS"
+    rg -Fq -- "-S $control -o ControlMaster=no -o ProxyCommand=false" "$TEST_CALLS"
+    rg -Fq -- 'ZMX_SESSION=remote\ session ~/.dotfiles/bin/jc-preview' "$TEST_CALLS"
+    rg -Fq -- "-S $control -O exit localhost" "$TEST_CALLS"
     [[ ! -e $(< "$TEST_LOCAL_SOCKET") ]]
     watcher=$(< "$TEST_WATCHER_PID")
     for _ in {1..100}; do
@@ -68,6 +77,14 @@ for expected in 0 42 255; do
         exit 1
     fi
 done
+
+export TEST_MASTER_STATUS=255 TEST_SSH_STATUS=0
+export TEST_CALLS="$TMP/failed-master-calls"
+status=0
+timeout 5 "$ROOT/zmx-remote-attach" c "remote session" || status=$?
+[[ $status == 255 ]]
+if rg -q -- 'exec zmx attach' "$TEST_CALLS"; then exit 1; fi
+unset TEST_MASTER_STATUS
 
 export TEST_NO_CLIPBOARD=1 TEST_SSH_STATUS=42
 rm -f "$TEST_WATCHER_PID"
