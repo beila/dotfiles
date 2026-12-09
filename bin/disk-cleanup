@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Recover a free-space reserve on local filesystems."""
+
+import argparse
+import fcntl
+import os
+import re
+import shutil
+import subprocess
+import sys
+import syslog
+from pathlib import Path
+
+
+GIB = 1024 ** 3
+DOTFILES = Path(__file__).resolve().parents[1]
+
+
+def report(message):
+    print(message, flush=True)
+    syslog.syslog(syslog.LOG_NOTICE, message)
+
+
+def query(*command):
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, check=False, timeout=15)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def run(*command, **env):
+    subprocess.run(command, check=True, stdin=subprocess.DEVNULL,
+                   env={**os.environ, **env})
+
+
+def parse_size(text):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(B|[KMGT]i?B)?", text, re.I)
+    if not match:
+        raise ValueError(f"invalid size {text!r} (example: 10GiB)")
+    unit = (match[2] or "B").upper()
+    power = "BKMGT".index(unit[0])
+    return int(float(match[1]) * (1024 if "I" in unit else 1000) ** power)
+
+
+def threshold(value, capacity, percent, cap):
+    if value is None:
+        return min(cap * GIB, capacity * percent // 100)
+    if value.endswith("%") and value[:-1].isdigit() and 0 < int(value[:-1]) < 100:
+        return capacity * int(value[:-1]) // 100
+    return parse_size(value)
+
+
+def space(path):
+    usage = os.statvfs(path)
+    return usage.f_blocks * usage.f_frsize, usage.f_bavail * usage.f_frsize
+
+
+def trim_ccache(root, deficit, _target):
+    counters = dict(line.split() for line in query("ccache", "-d", root, "--print-stats").splitlines())
+    size = int(counters["cache_size_kibibyte"]) * 1024
+    if size:
+        # A zero limit would disable eviction. The process override expires after this cleanup.
+        keep_kib = max(1, (size - deficit) // 1024)
+        run("ccache", "-d", root, "--cleanup", CCACHE_MAXSIZE=f"{keep_kib}KiB")
+
+
+def trim_docker_builder(docker, deficit, _target):
+    records = query(*docker, "system", "df", "--format", "{{.Type}}\t{{.Size}}")
+    for line in records.splitlines():
+        kind, _, size = line.partition("\t")
+        if kind == "Build Cache":
+            keep = max(1, parse_size(size) - deficit)
+            run(*docker, "builder", "prune", "--force", "--filter", "until=168h",
+                "--keep-storage", f"{keep}B", BUILDX_BUILDER="default")
+            return
+
+
+def git_gc(repo, objects, _deficit, _target):
+    counts = dict(line.split(": ", 1) for line in query("git", "-C", repo, "count-objects", "-v").splitlines()
+                  if ": " in line)
+    packed_size = (int(counts["size"]) + int(counts["size-pack"])) * 1024
+    # Git writes the new pack before it removes the old one.
+    if space(objects)[1] < packed_size + 256 * 1024 ** 2:
+        report(f"Skipping Git GC for {repo}: insufficient repack space")
+        return
+    run("git", "-C", repo, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
+        "-c", "gc.pruneExpire=never", "-c", "gc.reflogExpire=never",
+        "-c", "gc.reflogExpireUnreachable=never", "gc", "--auto", "--no-prune")
+
+
+def available_sources(repos):
+    from functools import partial
+
+    home = Path.home()
+    data = Path(os.environ.get("XDG_DATA_HOME", home / ".local/share"))
+    trash = data / "Trash"
+    if shutil.which("trash-empty") and trash.is_dir() and not trash.is_symlink() and trash.stat().st_uid == os.getuid():
+        yield trash, "GIO Trash older than 30 days", lambda *_: run("trash-empty", "--trash-dir", trash, "30")
+    if shutil.which("uv"):
+        cache = query("uv", "cache", "dir")
+        if cache:
+            yield Path(cache), "unused uv cache entries", lambda *_: run("uv", "cache", "prune")
+    store = Path("/nix/store")
+    if store.is_dir() and shutil.which("nix-store"):
+        yield store, "unreferenced Nix store paths", lambda deficit, _: run(
+            "nix-store", "--store", "auto", "--gc", "--max-freed", str(deficit))
+
+    # Use the local Engine for both the disk measurement and the prune command.
+    if shutil.which("docker"):
+        for socket in (Path(f"/run/user/{os.getuid()}/docker.sock"), Path("/var/run/docker.sock")):
+            if not socket.is_socket():
+                continue
+            docker = ["docker", "--host", f"unix://{socket}"]
+            root = query(*docker, "info", "--format", "{{.DockerRootDir}}")
+            if root and Path(root).is_absolute() and Path(root).is_dir():
+                yield Path(root), "dangling Docker images older than 7 days", lambda *_, cmd=docker: run(
+                    *cmd, "image", "prune", "--force", "--filter", "until=168h")
+                yield Path(root), "old Docker build cache", partial(trim_docker_builder, docker)
+
+    for companion in ("work-dotfiles", "private-dotfiles"):
+        hook = DOTFILES / companion / "disk-cleanup"
+        if hook.is_file() and os.access(hook, os.X_OK):
+            root = query(hook, "path")
+            if root and Path(root).is_absolute():
+                yield Path(root), f"{companion} cache", lambda _, target, h=hook, p=root: run(h, "clean", p, str(target))
+
+    if shutil.which("ccache"):
+        root = query("ccache", "-k", "cache_dir")
+        if root and Path(root).is_absolute():
+            yield Path(root), "least recently used ccache entries", partial(trim_ccache, root)
+
+    if shutil.which("git"):
+        registered = query("git", "config", "--global", "--path", "--get-all", "maintenance.repo")
+        seen = set()
+        for repo in [DOTFILES, DOTFILES / "private-dotfiles", DOTFILES / "work-dotfiles", *repos, *registered.splitlines()]:
+            if not Path(repo).is_dir():
+                continue
+            path = query("git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+            if path and path not in seen:
+                seen.add(path)
+                yield Path(path), f"Git GC for {repo}", partial(git_gc, repo, path)
+
+
+def collect(path, actions, low, target, dry_run):
+    free = space(path)[1]
+    if dry_run:
+        print(f"{path}: {free / GIB:.2f} GiB free, trigger {low / GIB:.2f}, target {target / GIB:.2f} GiB")
+        print("  " + ("Would try: " if free < low else "Healthy. Available: ") + ", ".join(name for name, _ in actions))
+        return True
+    if free >= low:
+        return True
+    report(f"{path}: low space ({free / GIB:.2f} GiB free), targeting {target / GIB:.2f} GiB")
+    for name, action in actions:
+        free = space(path)[1]
+        if free >= target:
+            break
+        report(f"{path}: {name}")
+        try:
+            action(target - free, target)
+        except (OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
+            report(f"{name}: {error}")
+    free = space(path)[1]
+    report(f"{path}: {free / GIB:.2f} GiB free after cleanup (target {target / GIB:.2f} GiB)")
+    return free >= target
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="show thresholds and available cleaners")
+    parser.add_argument("--low", help="start below this free space (default: 5%%, capped at 10 GiB)")
+    parser.add_argument("--target", help="stop at this free space (default: 10%%, capped at 20 GiB)")
+    parser.add_argument("--path", action="append", type=Path, help="check only the filesystem containing PATH (repeatable)")
+    parser.add_argument("--repo", action="append", default=[], type=Path, help="include this repository in Git GC")
+    args = parser.parse_args()
+    syslog.openlog("disk-cleanup")
+    # Lock the existing home directory so a full disk needs no new file or inode.
+    lock = os.open(Path.home(), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+    sources = list(available_sources(args.repo))
+    paths = args.path or [Path.home(), Path("/"), *(path for path, _, _ in sources if path.is_dir())]
+    disks = {}
+    for path in paths:
+        device = path.stat().st_dev
+        if device in disks:
+            continue
+        capacity, _ = space(path)
+        low = threshold(args.low, capacity, 5, 10)
+        target = threshold(args.target, capacity, 10, 20)
+        if not 0 < low < target <= capacity:
+            parser.error(f"{path}: require 0 < low < target <= filesystem size")
+        disks[device] = (path, [], low, target)
+    for path, name, action in sources:
+        if path.is_dir():
+            device = path.stat().st_dev
+            if device in disks:
+                disks[device][1].append((name, action))
+    results = [collect(*disk, args.dry_run) for disk in disks.values()]
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(f"disk-cleanup: {exc}")

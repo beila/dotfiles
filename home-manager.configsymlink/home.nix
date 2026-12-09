@@ -75,6 +75,7 @@ in
     pkgs.bat
     pkgs.brightnessctl
     pkgs.btop
+    pkgs.ccache
     pkgs.xfce4-genmon-plugin
     pkgs.cmake
     pkgs.dzen2 # lightweight OSD popups for audio/device switching
@@ -110,6 +111,7 @@ in
     pkgs.ripgrep
     pkgs.scrot
     pkgs.spacer
+    pkgs.trash-cli
     pkgs.sublime-merge
     pkgs.uv # edge-tts runner for say-en/say-ko/say-es
     vivaldi
@@ -354,6 +356,17 @@ in
     randomizedDelaySec = 540; # 9m
     nice = 19;
     ioSchedulingClass = "idle";
+  };
+
+  dotfiles.schedule.jobs.disk-cleanup = {
+    description = "Recover free space on low filesystems";
+    command = "%h/.dotfiles/bin/disk-cleanup";
+    schedule = {
+      systemd = "*:0/2";
+      cron = "*/2 * * * *";
+    };
+    nice = 10;
+    ioSchedulingClass = "best-effort";
   };
 
   # Update plocate database every 10 minutes (user home only).

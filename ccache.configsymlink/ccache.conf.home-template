@@ -5,3 +5,4 @@ cache_dir = @HOME@/.cache/ccache
 base_dir = @HOME@
 # hash_dir: do not include the build directory in the hash.
 hash_dir = false
+max_size = 0
