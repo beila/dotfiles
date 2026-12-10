@@ -35,6 +35,7 @@ if it exists. Follow its additional instructions for workplace tasks.
 12. **The main session is the coordinator** — stay ready for the user's next request, and give long work to subagents.
     - **Scope: only the session that the user talks to directly.** If another agent started you (a subagent, a fork, a teammate, or a workflow agent whose task came from an agent's prompt), this rule does not apply. Do the assigned task yourself and do not delegate it again.
     - Give long-running work (builds, benchmarks, investigations, reports) to a subagent. Continue a subagent that already has the context of the topic in preference to a new one.
+    - In Codex, pass `service_tier="default"` on every `spawn_agent` call that exposes the parameter, including full-history forks. This keeps delegated work at Standard when the interactive session uses Ultrafast.
     - Keep the main turn short: brief the subagent, state the status, and end the turn. Check and relay the result when the subagent reports.
     - Short lookups and small edits can stay in the main session.
 13. **Share remote previews through `jc`.** When serving a preview for the user from a remote `jc` session, bind the server to `127.0.0.1`. Use `~/.dotfiles/bin/jc-preview port` to choose the server port, or use the port of an existing server.
