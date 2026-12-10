@@ -1,6 +1,42 @@
 #!env zsh
-if [[ -t 0 && -t 1 && "${1-}" != (exec|e|--help|-h|--version|-V|login|logout|app-server|mcp-server|completion) ]]; then
-  "${DOTFILES_ROOT:-$HOME/.dotfiles}/bin/clipboard-bridge" tui -- "${commands[codex]}" "$@"
-else
+if [[ ! -t 0 || ! -t 1 ]]; then
   command codex "$@"
+  return
 fi
+
+local arg
+local -i skip_value=0 has_profile=0 tui_command=0
+local -a management_commands=(
+  exec e review login logout mcp plugin app app-server remote-control completion
+  update doctor sandbox debug queue archive delete migrate-rollouts migrate-nfs-db
+  unarchive exec-server features help git-credential tcp-tunnel execpolicy
+  responses-api-proxy mcp-server apply cloud
+)
+
+for arg in "$@"; do
+  if (( skip_value )); then
+    skip_value=0
+    continue
+  fi
+  case $arg in
+    --) break ;;
+    --help|-h|--version|-V) command codex "$@"; return ;;
+    --profile|-p) has_profile=1; skip_value=1 ;;
+    --profile=*|-p?*) has_profile=1 ;;
+    -a|-c|-C|-i|-m|-s|--add-dir|--ask-for-approval|--cd|--config|--disable|--enable|--env|--image|--local-provider|--model|--remote|--remote-auth-token-env|--sandbox)
+      skip_value=1 ;;
+    agents|resume|fork) tui_command=1 ;;
+    *) if (( ! tui_command && ${management_commands[(Ie)$arg]} )); then
+         command codex "$@"
+         return
+       fi ;;
+  esac
+done
+
+local -a defaults=()
+if [[ -z ${CODEX_THREAD_ID-} ]]; then
+  defaults+=(-c features.multi_agent_v2.expose_spawn_agent_model_overrides=true
+             -c features.multi_agent_v2.expose_spawn_agent_service_tier=true)
+  (( has_profile )) || defaults+=(-c service_tier=ultrafast)
+fi
+"${DOTFILES_ROOT:-$HOME/.dotfiles}/bin/clipboard-bridge" tui -- "${commands[codex]}" "${defaults[@]}" "$@"

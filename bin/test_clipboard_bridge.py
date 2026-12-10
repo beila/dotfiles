@@ -60,7 +60,9 @@ class ClipboardBridgeTest(unittest.TestCase):
         gio.chmod(0o755)
         self.env = {
             **os.environ,
+            "SHELL": "/bin/sh",
             "PATH": f"{binaries}:{os.environ['PATH']}",
+            "TEST_BIN": str(binaries),
             "DISPLAY": ":clipboard-test",
             "TEST_CLIPBOARD": str(self.clipboard),
             "TEST_OPENED_URL": str(self.opened_url),
@@ -214,6 +216,7 @@ class ClipboardBridgeTest(unittest.TestCase):
         codex.write_text(
             '#!/bin/sh\n'
             'printf "BROWSER=<%s>\\n" "$BROWSER"\n'
+            'while [ "$1" = -c ]; do shift 2; done\n'
             'if [ "$BROWSER" = workstation-browser ]; then exec "$BROWSER" "$1"; fi\n'
         )
         codex.chmod(0o755)
@@ -229,6 +232,7 @@ class ClipboardBridgeTest(unittest.TestCase):
                 self.opened_url.unlink(missing_ok=True)
                 shell = (
                     'fpath=("$DOTFILES_ROOT/zsh/functions" $fpath); '
+                    '[[ ${commands[$1]} == "$TEST_BIN/$1" ]] || exit 1; '
                     'autoload -Uz "$1"; "$1" "$2"'
                 )
                 invocation = shlex.join(["zsh", "-fc", shell, "test", command, url])
@@ -242,6 +246,48 @@ class ClipboardBridgeTest(unittest.TestCase):
                     self.assertEqual(self.opened_url.read_text(), url)
                 else:
                     self.assertFalse(self.opened_url.exists())
+
+    def test_codex_launch_defaults(self):
+        codex = self.directory / "bin/codex"
+        codex.write_text('#!/bin/sh\nfor arg do printf "%s\\0" "$arg"; done > "$CAPTURE"\n')
+        codex.chmod(0o755)
+        capture = self.directory / "args"
+        shell = (
+            'fpath=("$DOTFILES_ROOT/zsh/functions" $fpath); '
+            '[[ ${commands[codex]} == "$TEST_BIN/codex" ]] || exit 1; '
+            'autoload -Uz codex; codex "$@"'
+        )
+        child_options = [
+            "-c", "features.multi_agent_v2.expose_spawn_agent_model_overrides=true",
+            "-c", "features.multi_agent_v2.expose_spawn_agent_service_tier=true",
+        ]
+        defaults = [*child_options, "-c", "service_tier=ultrafast"]
+        for args, tty, nested, expected in (
+            ([], True, False, defaults),
+            (["--cd", "exec", "two words"], True, False, defaults),
+            (["--", "review"], True, False, defaults),
+            (["agents"], True, False, defaults),
+            (["resume", "exec"], True, False, defaults),
+            (["fork", "--last"], True, False, defaults),
+            (["-c", "service_tier=default"], True, False, defaults),
+            (["--profile", "work"], True, False, child_options),
+            (["--cd", "/tmp", "exec", "two words"], True, False, []),
+            (["-c", "model=x", "review"], True, False, []),
+            (["debug", "models"], True, False, []),
+            (["exec", "resume"], True, False, []),
+            ([], False, False, []),
+            ([], True, True, []),
+        ):
+            with self.subTest(args=args, tty=tty, nested=nested):
+                argv = ["zsh", "-fc", shell, "test", *args]
+                if tty:
+                    argv = ["script", "-qec", shlex.join(argv), "/dev/null"]
+                env = {**self.env, "DOTFILES_ROOT": str(ROOT), "CAPTURE": str(capture),
+                       "CODEX_THREAD_ID": "worker" if nested else ""}
+                subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=10, check=True)
+                self.assertEqual(capture.read_bytes(),
+                                 b"".join(os.fsencode(arg) + b"\0" for arg in [*expected, *args]))
 
     def test_workstation_rejects_invalid_web_links(self):
         self.serve()

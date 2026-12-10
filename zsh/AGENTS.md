@@ -52,6 +52,11 @@
   `clipboard-bridge tui`, preserving arguments and the executable from PATH.
   Version/help, known noninteractive subcommands, piped calls, and Claude's
   print mode bypass the wrapper. New shells load the functions automatically.
+  A human-launched Codex TUI requests the Ultrafast service tier. Explicit
+  profiles select their own speed, and later `-c service_tier=…` options take
+  precedence. These TUI launches expose the per-agent service tier so the
+  coordinator can request Standard for each worker. Commands run inside an
+  existing Codex thread use the normal configuration even with a terminal.
   The wrapper handles local and SSH image paste, and scopes clipboard command
   adapters to the TUI process. In a `jc` session, Codex also opens web links
   in the workstation's Firefox container when `BROWSER` is unset or empty.
