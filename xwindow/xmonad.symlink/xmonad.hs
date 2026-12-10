@@ -7,6 +7,7 @@ import Data.Either (fromRight)
 import qualified Data.List as L (find, isSuffixOf, sortOn)
 import qualified Data.Map as M (lookup)
 import Data.Maybe
+import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (getHomeDirectory, listDirectory, setCurrentDirectory)
 import qualified XMonad.StackSet as W
 
@@ -156,12 +157,19 @@ scratchpadWindow slot ws = listToMaybe <$> filterM (runQuery (scratchpadQuery sl
 
 openScratchpadPicker :: C.ScratchpadSlot -> X ()
 openScratchpadPicker slot = withWindowSet $ \ws -> do
+    started <- io getMonotonicTimeNSec
+    event <- asks currentEvent
+    -- Let the picker receive input while keyd keeps the hold key down.
+    withDisplay $ \d -> io $ ungrabKeyboard d currentTime >> sync d False
     target <- scratchpadWindow slot ws
     case target of
         Nothing -> namedScratchpadAction myScratchpads (C.scratchpadName slot)
         Just window -> do
             when (W.peek ws /= Just window) $ scratchpadToggle slot
-            safeSpawn "zmx-scratchpad-picker" [show window]
+            let hold = case event of
+                    Just KeyEvent{ev_keycode = code} -> [show code, show started]
+                    _ -> []
+            safeSpawn "zmx-scratchpad-picker" (show window : hold)
 
 -- Float scratchpad as half the screen, adapting to orientation
 adaptiveFloat :: Bool -> ManageHook

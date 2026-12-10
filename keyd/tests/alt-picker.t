@@ -19,13 +19,13 @@ rightalt down
 rightalt up
 
 f17 down
+x down
+x up
 f17 up
-x down
-x up
 f18 down
-f18 up
 x down
 x up
+f18 up
 leftalt down
 x down
 x up
