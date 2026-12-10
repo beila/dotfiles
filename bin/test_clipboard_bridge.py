@@ -257,11 +257,7 @@ class ClipboardBridgeTest(unittest.TestCase):
             '[[ ${commands[codex]} == "$TEST_BIN/codex" ]] || exit 1; '
             'autoload -Uz codex; codex "$@"'
         )
-        child_options = [
-            "-c", "features.multi_agent_v2.expose_spawn_agent_model_overrides=true",
-            "-c", "features.multi_agent_v2.expose_spawn_agent_service_tier=true",
-        ]
-        defaults = [*child_options, "-c", "service_tier=ultrafast"]
+        defaults = ["-c", "service_tier=ultrafast"]
         for args, tty, nested, expected in (
             ([], True, False, defaults),
             (["--cd", "exec", "two words"], True, False, defaults),
@@ -270,7 +266,7 @@ class ClipboardBridgeTest(unittest.TestCase):
             (["resume", "exec"], True, False, defaults),
             (["fork", "--last"], True, False, defaults),
             (["-c", "service_tier=default"], True, False, defaults),
-            (["--profile", "work"], True, False, child_options),
+            (["--profile", "work"], True, False, []),
             (["--cd", "/tmp", "exec", "two words"], True, False, []),
             (["-c", "model=x", "review"], True, False, []),
             (["debug", "models"], True, False, []),

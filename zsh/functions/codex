@@ -34,9 +34,7 @@ for arg in "$@"; do
 done
 
 local -a defaults=()
-if [[ -z ${CODEX_THREAD_ID-} ]]; then
-  defaults+=(-c features.multi_agent_v2.expose_spawn_agent_model_overrides=true
-             -c features.multi_agent_v2.expose_spawn_agent_service_tier=true)
-  (( has_profile )) || defaults+=(-c service_tier=ultrafast)
+if [[ -z ${CODEX_THREAD_ID-} ]] && (( ! has_profile )); then
+  defaults+=(-c service_tier=ultrafast)
 fi
 "${DOTFILES_ROOT:-$HOME/.dotfiles}/bin/clipboard-bridge" tui -- "${commands[codex]}" "${defaults[@]}" "$@"
