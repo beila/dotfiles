@@ -588,16 +588,19 @@ if [[ "$initial_query" == --stream-state ]]; then
     stream_state "${2:?usage: zmx-select --stream-state NAME}"
 fi
 
+picker_dir=""
+picker_number=0
+if [[ -n "${WINDOWID:-}" ]]; then
+    picker_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zmx-picker.XXXXXXXX") || picker_dir=""
+    trap '[[ -z "$picker_dir" ]] || rm -rf -- "$picker_dir"' EXIT
+fi
+
 while true; do
     load_running
     load_remote_sessions
     load_saved
     build_display
 
-    # Keep the last session visible while choosing the next one. On the initial
-    # picker there is no prior session, so clear any property left by a previous
-    # selector process.
-    set_window_session picker "$last_session"
     (printf '\033]1;zmx\007\033]2;zmx\007' > /dev/tty) 2>/dev/null || true
 
     # Removing the final saved row is a completed action, not a request to
@@ -624,6 +627,17 @@ while true; do
         || (-n "$detached_session" && -n "${running[$detached_session]:-}") ]]; then
         expect_keys+=",$ctrl_backslash"
     fi
+    picker_listen=()
+    if [[ -n "$picker_dir" && -n "$previous_session" && -n "${running[$previous_session]:-}" ]]; then
+        # Give each fzf invocation its own socket so a late request cannot affect the next picker.
+        ((picker_number++))
+        picker_socket="$picker_dir/$picker_number.sock"
+        picker_listen=(--listen="$picker_socket")
+        xprop -id "$WINDOWID" -f _ZMX_PICKER_SOCKET 8s -set _ZMX_PICKER_SOCKET "$picker_socket" >/dev/null 2>&1 || true
+    elif [[ -n "${WINDOWID:-}" ]]; then
+        xprop -id "$WINDOWID" -remove _ZMX_PICKER_SOCKET >/dev/null 2>&1 || true
+    fi
+    set_window_session picker "$last_session"
 
     header="$state_header"$'\nEnter: attach | Ctrl-\\: previous | Esc: return | Ctrl-N: new | Ctrl-R: rename | Ctrl-D: forget saved | Ctrl-/: preview | Ctrl-C: exit'
     [[ -z "$notice" ]] || header+=$'\n\033[31m'"$notice"$'\033[39m'
@@ -643,6 +657,7 @@ while true; do
         --preview-window=right:60%:follow \
         --bind="ctrl-/:change-preview-window(down,50%|hidden|)" \
         --bind="change:first" \
+        "${picker_listen[@]}" \
         "${start_bind[@]}" \
         --query="$query") || rc=$?
 
@@ -684,6 +699,8 @@ while true; do
         else
             exit 130
         fi
+    elif [[ -z "$key" && "$selected" == ' zmx previous ' && ${#picker_listen[@]} -gt 0 ]]; then
+        session="$previous_session"
     elif [[ "$key" == "$ctrl_backslash" ]]; then
         if [[ -n "$previous_session" && -n "${running[$previous_session]:-}" ]]; then
             session="$previous_session"

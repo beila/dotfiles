@@ -78,6 +78,7 @@ myConfig =
                 , -- Keep the keyd fallback and neovide keys mapped.
                   -- system-deps.sh also patches these mappings into xkb.
                   spawn "xmodmap -e 'keycode 197 = F19' -e 'keycode 198 = F20' -e 'keycode 202 = F24'"
+                , spawn "xset -r 195 -r 196"
                 ]
         , handleEventHook = handleEventHook gnomeConfig <> Hooks.rescueOffscreenHook <> Hooks.stripZoomFullscreenHook <> Hooks.floatZoomJoinPopupHook <> Hooks.trackOsdWindowsHook <> Hooks.raiseOsdOnLockHook <> WindowTags.windowTagEventHook
         , logHook = logHook gnomeConfig >> Hooks.followToCurrentWorkspace (title =? "zoom_linux_float_video_window") >> Hooks.raiseFocused >> WindowTags.windowTags >> Hooks.raiseOsdWindows

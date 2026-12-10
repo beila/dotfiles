@@ -532,6 +532,16 @@ check "picker promotes the last session above alphabetical results" "second" \
 check "picker restores the promoted session at the top cursor position" "load:pos(1)" \
     "$(rg -N '^load:pos' "$FZF_ARGS" || true)"
 
+printf '\n\n zmx previous \nsecond\n' > "$responses/3"
+printf '\n\n zmx previous \nfirst\n' > "$responses/4"
+: > "$FAKE_ROOT/attach.calls"
+: > "$FZF_CALL_COUNT"
+WINDOWID=123 FZF_RESPONSES_DIR="$responses" PATH="$STUBS:$PATH" "$SELECT_UNDER_TEST" \
+    >/dev/null 2>"$TMP/select-hold.stderr" || true
+check "the long Alt hold alternates sessions independently of the selected row" \
+    $'attach first zsh -l\nattach second zsh -l\nattach first zsh -l\nattach second zsh -l' \
+    "$(cat "$FAKE_ROOT/attach.calls")"
+
 printf 'only\n' > "$FAKE_ROOT/sessions"
 single_responses="$TMP/fzf-single-responses"
 mkdir -p "$single_responses"
