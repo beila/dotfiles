@@ -159,7 +159,7 @@ These application-specific rules live in `xmonad.symlink/lib/XMonadConfig/Window
 - Super tap → `xwindow/bin/albert-toggle`, which toggles Albert or starts and shows it if its process has exited
 - Alt_L tap → ghostty scratchpad 1 (adaptive half-screen)
 - Alt_R tap → ghostty scratchpad 2 (adaptive half-screen)
-- Hold left or right Alt alone for 150 milliseconds to bring forward that side's Ghostty. An attached client opens its picker. Keep Alt down until 500 milliseconds to recall its previous running session. If the scratchpad started in a picker with history, it recalls a session once at the first threshold. A new scratchpad starts in its initial picker. On the Kinesis, use the End or PgDn thumb key.
+- Hold left or right Alt alone for 150 milliseconds to bring forward that side's Ghostty. An attached client opens its picker. Keep Alt down until 1.2 seconds to recall its previous running session. If the scratchpad started in a picker with history, it recalls a session once at the first threshold. A new scratchpad starts in its initial picker. On the Kinesis, use the End or PgDn thumb key.
 - Volume keys → `volume-osd`
 - Brightness keys → `brightness-osd` (5% steps ≤20%, 10% above)
 - Super+VolumeUp → `cycle-audio-output`
@@ -305,6 +305,7 @@ The restored Cinzel Decorative MW vector is `osd/assets/mw.svg`, painted in LEGO
 
 ## Scratchpad system
 
+- GTK can give X input focus to a child of the managed Ghostty window. The hold helper accepts focus anywhere inside that window. `python3 xwindow/test_xmonad_short_hold.py` starts the installed XMonad and real scratchpads on Xvfb. It checks that short F17 and F18 holds open fzf both when focused and after a reveal, then uses Esc to reattach to the same session. Set `XVFB` if Xvfb is outside PATH and use a Python interpreter with Xlib.
 - Two independent ghostty instances (scratchpad1, scratchpad2), each running `zmx-select` with no initial query. Each window opens the same session picker and can independently attach to, create, detach from, and switch among zmx sessions.
 - For an Alt hold, `openScratchpadPicker` releases its keyboard grab and focuses the slot's Ghostty. X repeat is disabled for key codes 195 and 196. `zmx-scratchpad-picker` checks focus and `_ZMX_SELECT_MODE` before sending `Ctrl+\` under an X server grab. Only a hold that began in an attachment can request a second action. Release, other key or button input, and loss of focus cancel it. The helper sends the second action to the same session's fzf Unix socket once the picker is ready. `xwindow/test_zmx_scratchpad_picker.py` exercises this with Xvfb, Python Xlib, and fzf.
 - `scratchpadToggle`: per-scratchpad (left-alt → ghostty1, right-alt → ghostty2); behavior branches on whether the window is fullscreen. Fullscreen is detected from xmonad's **float map** (`W.floating` entry == `RationalRect 0 0 1 1`, what `doFullFloat` sets), **not** the `_NET_WM_STATE_FULLSCREEN` atom — exiting fullscreen runs `doSink`, which leaves that atom stale on a now-tiled window:

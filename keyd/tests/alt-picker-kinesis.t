@@ -1,6 +1,12 @@
 end down
 149ms
 end up
+end down
+160ms
+end up
+pagedown down
+300ms
+pagedown up
 pagedown down
 151ms
 x down
@@ -20,6 +26,10 @@ pagedown up
 
 f22 down
 f22 up
+f17 down
+f17 up
+f18 down
+f18 up
 f18 down
 x down
 x up

@@ -623,18 +623,19 @@ while true; do
     fi
 
     expect_keys="ctrl-n,ctrl-d,ctrl-r,esc"
+    picker_listen=()
     if [[ (-n "$previous_session" && -n "${running[$previous_session]:-}") \
         || (-n "$detached_session" && -n "${running[$detached_session]:-}") ]]; then
         expect_keys+=",$ctrl_backslash"
+        if [[ -n "$picker_dir" ]]; then
+            # Use a new socket for each picker to isolate late requests.
+            ((picker_number++))
+            picker_socket="$picker_dir/$picker_number.sock"
+            picker_listen=(--listen="$picker_socket")
+            xprop -id "$WINDOWID" -f _ZMX_PICKER_SOCKET 8s -set _ZMX_PICKER_SOCKET "$picker_socket" >/dev/null 2>&1 || true
+        fi
     fi
-    picker_listen=()
-    if [[ -n "$picker_dir" && -n "$previous_session" && -n "${running[$previous_session]:-}" ]]; then
-        # Give each fzf invocation its own socket so a late request cannot affect the next picker.
-        ((picker_number++))
-        picker_socket="$picker_dir/$picker_number.sock"
-        picker_listen=(--listen="$picker_socket")
-        xprop -id "$WINDOWID" -f _ZMX_PICKER_SOCKET 8s -set _ZMX_PICKER_SOCKET "$picker_socket" >/dev/null 2>&1 || true
-    elif [[ -n "${WINDOWID:-}" ]]; then
+    if [[ -n "${WINDOWID:-}" && ${#picker_listen[@]} -eq 0 ]]; then
         xprop -id "$WINDOWID" -remove _ZMX_PICKER_SOCKET >/dev/null 2>&1 || true
     fi
     set_window_session picker "$last_session"
@@ -699,12 +700,10 @@ while true; do
         else
             exit 130
         fi
-    elif [[ -z "$key" && "$selected" == ' zmx previous ' && ${#picker_listen[@]} -gt 0 ]]; then
-        session="$previous_session"
-    elif [[ "$key" == "$ctrl_backslash" ]]; then
-        if [[ -n "$previous_session" && -n "${running[$previous_session]:-}" ]]; then
+    elif [[ "$key" == "$ctrl_backslash" || (-z "$key" && "$selected" == ' zmx previous ' && ${#picker_listen[@]} -gt 0) ]]; then
+        if [[ -n "$previous_session" ]] && session_is_running "$previous_session"; then
             session="$previous_session"
-        elif [[ -n "$detached_session" && -n "${running[$detached_session]:-}" ]]; then
+        elif [[ -n "$detached_session" ]] && session_is_running "$detached_session"; then
             session="$detached_session"
         else
             continue

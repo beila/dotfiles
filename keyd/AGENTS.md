@@ -11,7 +11,7 @@ Copied to `/etc/keyd/` by `home-manager.configsymlink/system-deps.sh`. Reload wi
   - Super tap → prog1 (Albert)
   - Alt_L tap → prog2 (ghostty scratchpad 1)
   - Alt_R tap → prog3 (ghostty scratchpad 2)
-  - At 150 milliseconds, a solitary Alt press holds F17 (left) or F18 (right) until release. XMonad receives `XF86Launch8` or `XF86Launch9` and opens that side's picker. From an attached session, holding until 500 milliseconds recalls the previous running session while Alt is still down. A chord started before the first threshold uses Alt as a modifier.
+  - At 150 milliseconds, a solitary Alt press holds F17 (left) or F18 (right) until release. XMonad receives `XF86Launch8` or `XF86Launch9` and opens that side's picker. From an attached session, holding until 1.2 seconds recalls the previous running session while Alt is still down. A chord started before the first threshold uses Alt as a modifier.
   - Ctrl_R tap → apostrophe
   - Pause / ScrollLock / PrtSc → volume keys
   - keyd v2.6.0 maps prog1/2/3 to f21/f22/f23 (evdev 191/192/193)
