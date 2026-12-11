@@ -16,9 +16,10 @@ from Xlib.ext import xtest
 
 
 HELPER = Path(__file__).parent / "bin/zmx-scratchpad-picker.py"
+SELECTOR = Path(os.environ.get("TEST_ZMX_SELECTOR", Path(__file__).resolve().parents[1] / "bin/zmx-select"))
 
 
-class ScratchpadHold(unittest.TestCase):
+class PrivateDisplay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         read_fd, write_fd = os.pipe()
@@ -31,6 +32,8 @@ class ScratchpadHold(unittest.TestCase):
             os.close(write_fd)
             cls.screen = ":" + ready.readline().strip()
 
+
+class ScratchpadHold(PrivateDisplay):
     def setUp(self):
         self.x = display.Display(self.screen)
         self.addCleanup(self.x.close)
@@ -158,6 +161,113 @@ class ScratchpadHold(unittest.TestCase):
                 picker.terminate()
                 picker.wait(timeout=1)
                 self.key(X.KeyRelease, self.pressed)
+
+
+class ProductionSelector(PrivateDisplay):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.env = {
+            "PATH": os.environ["PATH"], "HOME": temp.name, "DISPLAY": self.screen,
+            "XDG_RUNTIME_DIR": temp.name, "ZMX_DIR": temp.name + "/sessions",
+            "XDG_CONFIG_HOME": temp.name, "XDG_CACHE_HOME": temp.name,
+            "ZDOTDIR": temp.name, "SHELL": "/bin/bash", "LANG": "C.UTF-8",
+            "DBUS_SESSION_BUS_ADDRESS": "disabled:", "GDK_BACKEND": "x11",
+            "LIBGL_ALWAYS_SOFTWARE": "1", "GSETTINGS_BACKEND": "memory",
+            "FZF_DEFAULT_OPTS": """--bind='start:execute-silent(touch "$XDG_RUNTIME_DIR/ready")'""",
+        }
+        self.x = display.Display(self.screen)
+        self.addCleanup(self.x.close)
+        self.root = self.x.screen().root
+        self.terminal = subprocess.Popen(
+            ["ghostty", "--config-default-files=false", "--gtk-single-instance=false",
+             "--x11-instance-name=scratchpad-test", "--shell-integration=none",
+             "-e", str(SELECTOR), "first"], env=self.env, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop_terminal)
+        self.window = self.wait_for(self.picker_window, "Ghostty did not display the initial picker")
+        self.window.set_input_focus(X.RevertToParent, X.CurrentTime)
+        self.x.sync()
+        self.wait_for((Path(temp.name) / "ready").is_file, "fzf did not start")
+
+    def stop_terminal(self):
+        self.terminal.terminate()
+        self.terminal.wait(timeout=5)
+        for path in Path(self.env["ZMX_DIR"]).glob("*"):
+            if path.is_socket():
+                subprocess.run(["zmx", "kill", path.name, "--force"], env=self.env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+
+    def wait_for(self, check, message, timeout=4):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            result = check()
+            if result:
+                return result
+            time.sleep(0.01)
+        self.fail(message)
+
+    def prop(self, window, name):
+        prop = window.get_full_property(self.x.get_atom(name), X.AnyPropertyType)
+        return prop.value if prop else None
+
+    def picker_window(self):
+        for window in self.root.query_tree().children:
+            if self.prop(window, "_NET_WM_NAME") == b"zmx":
+                return window
+
+    def press(self, keysym, control=False):
+        code = self.x.keysym_to_keycode(keysym)
+        ctrl = self.x.keysym_to_keycode(XK.XK_Control_L)
+        if control:
+            xtest.fake_input(self.x, X.KeyPress, ctrl)
+        xtest.fake_input(self.x, X.KeyPress, code)
+        xtest.fake_input(self.x, X.KeyRelease, code)
+        if control:
+            xtest.fake_input(self.x, X.KeyRelease, ctrl)
+        self.x.sync()
+
+    def await_attachment(self, name):
+        def attached():
+            return (self.prop(self.window, "_ZMX_SESSION") == name and
+                    self.prop(self.window, "_NET_WM_NAME") != b"zmx" and
+                    (Path(self.env["ZMX_DIR"]) / name.decode()).is_socket())
+
+        self.wait_for(attached, f"the picker did not attach to {name!r}")
+
+    def hold_from_attachment(self, code, expected):
+        self.x.change_keyboard_control(key=code, auto_repeat_mode=X.AutoRepeatModeOff)
+        xtest.fake_input(self.x, X.KeyPress, code)
+        self.x.sync()
+        started = time.monotonic_ns()
+        with subprocess.Popen([sys.executable, HELPER, str(self.window.id), str(code),
+                               str(started)], env=self.env) as helper:
+            try:
+                self.wait_for(self.picker_window, "the first shortcut did not open the picker")
+                self.assertEqual(helper.wait(timeout=3), 0)
+                self.await_attachment(expected)
+            finally:
+                xtest.fake_input(self.x, X.KeyRelease, code)
+                self.x.sync()
+
+    def test_first_attachment(self):
+        self.press(XK.XK_Return)
+        self.await_attachment(b"first")
+        self.hold_from_attachment(195, b"first")
+
+    def test_switch_between_attachments(self):
+        self.press(XK.XK_Return)
+        self.await_attachment(b"first")
+        ready = Path(self.env["XDG_RUNTIME_DIR"]) / "ready"
+        ready.unlink()
+        self.press(XK.XK_backslash, control=True)
+        self.wait_for(ready.is_file, "fzf did not return after detach")
+        for letter in "second":
+            self.press(ord(letter))
+        self.press(XK.XK_n, control=True)
+        self.await_attachment(b"second")
+        self.hold_from_attachment(196, b"first")
+        self.hold_from_attachment(196, b"second")
 
 
 if __name__ == "__main__":
