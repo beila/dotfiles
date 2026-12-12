@@ -2,7 +2,8 @@
 midway-osd — persistent, click-through MW overlay while work auth is unusable.
 
 The daemon uses the same Midway status records as the panel. An unusable
-Midway session shows its host's letter. AEA failures appear in the tooltip.
+Midway session shows the full MW symbol. Each letter shows its host's status.
+AEA failures appear in the tooltip.
 During an outage, the remote checker estimates expiry from the last report.
 A host with unknown status keeps its previous display state.
 
@@ -39,6 +40,8 @@ BOX_WIDTH_MM = round(BOX_HEIGHT_MM * (939.0 / 481.0), 1)
 FOREVER_SEC = 10**9
 SAFETY_POLL_SEC = 60
 DISPLAY_HEALTH_POLL_SEC = 5
+STATE_COLORS = {"warning": "#B40000", "healthy": "#50fa7b", "unknown": "#ff79c6"}
+BOTH_WARNING = ("warning", "warning")
 
 _HANGUL_REFERENCE = OSDStyle(
     width_mm=HANGUL_SLOT_WIDTH_MM,
@@ -47,21 +50,29 @@ _HANGUL_REFERENCE = OSDStyle(
     offset_x_frac=HANGUL_SLOT_OFFSET_X_FRAC,
 )
 
-STYLE = OSDStyle(
-    fill_alpha=0.5,
-    outline_rgb=None,
-    shadow_rgba=None,
-    image_file=os.environ.get("MIDWAY_OSD_IMAGE"),
-    width_mm=BOX_WIDTH_MM,
-    height_mm=BOX_HEIGHT_MM,
-    anchor_x="right",
-    offset_x_frac=HANGUL_SLOT_OFFSET_X_FRAC,
-    offset_x_mm=sibling_offset_mm(_HANGUL_REFERENCE, GAP_MM),
-    anchor_y="top",
-    offset_y_frac=HANGUL_SLOT_OFFSET_Y_FRAC,
-    offset_y_mm=(HANGUL_SLOT_HEIGHT_MM - BOX_HEIGHT_MM) / 2,
-    per_monitor_size=True,
-)
+
+def _style_for(states: tuple[str, str]) -> OSDStyle:
+    workstation, electra = states
+    stylesheet = (
+        f"#M {{ fill: {STATE_COLORS[workstation]}; }}\n"
+        f"#W {{ fill: {STATE_COLORS[electra]}; }}"
+    )
+    return OSDStyle(
+        fill_alpha=0.5,
+        outline_rgb=None,
+        shadow_rgba=None,
+        image_file=os.environ.get("MIDWAY_OSD_IMAGE"),
+        image_stylesheet=stylesheet.encode("ascii"),
+        width_mm=BOX_WIDTH_MM,
+        height_mm=BOX_HEIGHT_MM,
+        anchor_x="right",
+        offset_x_frac=HANGUL_SLOT_OFFSET_X_FRAC,
+        offset_x_mm=sibling_offset_mm(_HANGUL_REFERENCE, GAP_MM),
+        anchor_y="top",
+        offset_y_frac=HANGUL_SLOT_OFFSET_Y_FRAC,
+        offset_y_mm=(HANGUL_SLOT_HEIGHT_MM - BOX_HEIGHT_MM) / 2,
+        per_monitor_size=True,
+    )
 
 
 def _status_command() -> str:
@@ -101,11 +112,10 @@ def midway_status(
 ) -> tuple[bool | None, int | None]:
     """Return (invalid, next_expiry).
 
-    True shows the host's letter. False hides it. None preserves its last
-    display state. The remote checker can report an estimated expiry.
+    True indicates a warning. None preserves the last known state.
+    The remote checker can report an estimated expiry.
     """
     command = _status_command()
-    unavailable = None if remote else True
     if remote:
         command = os.environ.get(
             "MIDWAY_REMOTE_STATUS_COMMAND",
@@ -120,14 +130,14 @@ def midway_status(
         )
     except (OSError, ValueError) as error:
         sys.stderr.write(f"midway-osd: cannot run {command}: {error}\n")
-        return unavailable, None
+        return None, None
 
     lines = proc.stdout.splitlines()
     if not lines:
-        return unavailable, None
+        return None, None
     fields = lines[0].split("\t")
     if len(fields) < 2:
-        return unavailable, None
+        return None, None
 
     state = fields[0]
     try:
@@ -139,17 +149,15 @@ def midway_status(
     if state == "valid" and proc.returncode == 0 and expiry is not None:
         return False, expiry
     # The panel reports AEA failures separately from Midway expiry.
-    if state == "invalid" and reason.startswith("aea"):
-        return False, expiry
-    if state in {"invalid", "expired", "missing"}:
-        return True, expiry
+    if state in {"invalid", "expired", "missing"} and proc.returncode == 1:
+        return not (state == "invalid" and reason.startswith("aea")), expiry
     if state == "unknown":
         return None, expiry
-    return unavailable, None
+    return None, None
 
 
 _child_process: subprocess.Popen | None = None
-_child_letter: str | None = None
+_child_states: tuple[str, str] | None = None
 
 
 def _child_is_running() -> bool:
@@ -162,30 +170,30 @@ def _child_is_running() -> bool:
     return False
 
 
-def _display() -> None:
+def _display(states: tuple[str, str]) -> None:
     display_on_all_monitors(
         TEXT,
         FOREVER_SEC,
-        STYLE,
+        _style_for(states),
         resource_name=RESOURCE_NAME,
         follow_monitor_changes=True,
     )
 
 
-def show(letter: str | None = None) -> None:
-    global _child_process, _child_letter
+def show(states: tuple[str, str] = BOTH_WARNING) -> None:
+    global _child_process, _child_states
     if _child_is_running():
-        if letter == _child_letter:
+        if states == _child_states:
             return
         hide()
     command = [sys.executable, os.path.abspath(__file__), "--once"]
-    if letter:
-        command.extend(["--letter", letter])
+    if states != BOTH_WARNING:
+        command.extend(["--states", *states])
     _child_process = subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
     )
-    _child_letter = letter
+    _child_states = states
 
 
 def hide() -> None:
@@ -211,28 +219,28 @@ class MidwayIndicator:
         self._show = show_osd
         self._hide = hide_osd
         self._remote_enabled = remote_enabled
-        self._local_invalid = False
-        self._remote_invalid = False
+        self._states = ("unknown", "unknown")
 
     def observe(self, invalid: bool | None, remote_invalid: bool | None = None) -> None:
-        was_visible = self._local_invalid or self._remote_invalid
-        if invalid is not None:
-            self._local_invalid = invalid
-        if remote_invalid is not None:
-            self._remote_invalid = remote_invalid
         if invalid is None and remote_invalid is None:
             return
-        if self._local_invalid or self._remote_invalid:
-            self.ensure_display()
-        elif was_visible:
+        workstation, electra = self._states
+        was_visible = "warning" in self._states
+        if invalid is not None:
+            workstation = "warning" if invalid else "healthy"
+        if not self._remote_enabled:
+            electra = workstation
+        elif remote_invalid is not None:
+            electra = "warning" if remote_invalid else "healthy"
+        self._states = (workstation, electra)
+        if was_visible and "warning" not in self._states:
             self._hide()
+        else:
+            self.ensure_display()
 
     def ensure_display(self) -> None:
-        if self._local_invalid:
-            letter = "M" if self._remote_enabled and not self._remote_invalid else None
-            self._show(letter)
-        elif self._remote_invalid:
-            self._show("W")
+        if "warning" in self._states:
+            self._show(self._states)
 
 
 def _run_daemon() -> int:
@@ -327,15 +335,15 @@ def _run_daemon() -> int:
     return 0
 
 
-def _run_once() -> int:
+def _run_once(states: tuple[str, str]) -> int:
     if not os.environ.get("DISPLAY"):
         sys.stderr.write("midway-osd: $DISPLAY not set\n")
         return 1
-    _display()
+    _display(states)
     return 0
 
 
-def _render_png(path: str, screen: str) -> int:
+def _render_png(path: str, screen: str, states: tuple[str, str]) -> int:
     try:
         width, height = (int(value) for value in screen.split("x"))
     except ValueError:
@@ -345,7 +353,7 @@ def _render_png(path: str, screen: str) -> int:
         TEXT,
         width,
         height,
-        STYLE,
+        _style_for(states),
         monitor_mm=(518, 324),
     ).write_to_png(path)
     return 0
@@ -354,20 +362,30 @@ def _render_png(path: str, screen: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="midway-osd",
-        description="Persistent OSD while Midway is definitely unusable.",
+        description="Show a persistent warning for each unusable Midway session.",
     )
     parser.add_argument("--render-png", metavar="PATH")
     parser.add_argument("--screen", default="1920x1200", metavar="WxH")
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--letter", choices=("M", "W"), help="Render one host's letter.")
+    preview = parser.add_mutually_exclusive_group()
+    preview.add_argument("--letter", choices=("M", "W"), help="Show this host in warning red.")
+    preview.add_argument(
+        "--states", nargs=2, choices=STATE_COLORS, metavar=("WORKSTATION", "ELECTRA"),
+        help="Set the two preview states (warning, healthy, or unknown).",
+    )
     args = parser.parse_args()
 
-    if args.letter:
-        STYLE.image_layer = f"#{args.letter}"
+    states = BOTH_WARNING
+    if args.states:
+        states = (args.states[0], args.states[1])
+    elif args.letter == "M":
+        states = ("warning", "healthy")
+    elif args.letter == "W":
+        states = ("healthy", "warning")
     if args.render_png:
-        return _render_png(args.render_png, args.screen)
+        return _render_png(args.render_png, args.screen, states)
     if args.once:
-        return _run_once()
+        return _run_once(states)
     return _run_daemon()
 
 

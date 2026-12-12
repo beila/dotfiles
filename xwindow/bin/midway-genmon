@@ -112,11 +112,10 @@ if [[ -r $label_file ]] && IFS= read -r remote_label < "$label_file" && [[ $remo
     local_tooltip=$tooltip
     remote_command=${MIDWAY_REMOTE_STATUS_COMMAND:-$HOME/.dotfiles/xwindow/bin/midway-remote-status}
     describe_status "$("$remote_command" 2>/dev/null)" remote
-    if [[ $local_icon == "$icon" && $local_state == "$panel_state" ]]; then
-        printf '<txt>%s MW</txt>\n' "$icon"
-    else
-        printf '<txt>%s Local  %s %s</txt>\n' "$local_icon" "$icon" "$remote_label"
+    if [[ $local_icon != "$icon" || $local_state != "$panel_state" ]]; then
+        icon="$local_icon$icon"
     fi
+    printf '<txt>%s MW</txt>\n' "$icon"
     printf '<tool>Workstation (M)\n%s\n\n%s (W)\n%s</tool>\n' "$local_tooltip" "$remote_label" "$tooltip"
 else
     printf '<txt>%s MW</txt>\n<tool>%s</tool>\n' "$icon" "$tooltip"

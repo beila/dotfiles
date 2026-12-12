@@ -121,14 +121,18 @@ class StatusTest(unittest.TestCase):
             (None, 2000),
         )
 
-    def test_malformed_or_missing_command_is_fail_safe_invalid(self):
+    def test_checker_errors_cannot_create_a_session_warning(self):
         self.assertEqual(
             midway_osd.midway_status(self.runner("wat\n")),
-            (True, None),
+            (None, None),
         )
         self.assertEqual(
             midway_osd.midway_status(self.runner("", error=OSError("missing"))),
-            (True, None),
+            (None, None),
+        )
+        self.assertEqual(
+            midway_osd.midway_status(self.runner("missing\t0\t0\tlocal\t0\n", returncode=2)),
+            (None, None),
         )
 
     def test_unreadable_remote_checker_preserves_state(self):
@@ -149,13 +153,15 @@ class StatusTest(unittest.TestCase):
 
 
 class IndicatorTest(unittest.TestCase):
-    def test_invalid_reasserts_display_and_unknown_preserves_state(self):
+    def indicator_with_events(self, *, remote_enabled=True):
         events = []
         indicator = midway_osd.MidwayIndicator(
-            lambda letter: events.append(("show", letter)),
-            lambda: events.append("hide"),
+            events.append, lambda: events.append("hide"), remote_enabled=remote_enabled,
         )
+        return indicator, events
 
+    def test_invalid_reasserts_display_and_unknown_preserves_state(self):
+        indicator, events = self.indicator_with_events(remote_enabled=False)
         indicator.observe(False)
         indicator.observe(True)
         indicator.observe(True)
@@ -163,49 +169,78 @@ class IndicatorTest(unittest.TestCase):
         indicator.observe(False)
         indicator.observe(False)
 
-        self.assertEqual(events, [("show", None), ("show", None), "hide"])
+        self.assertEqual(events, [("warning", "warning"), ("warning", "warning"), "hide"])
 
     def test_health_check_recovers_a_lost_invalid_display(self):
-        events = []
-        indicator = midway_osd.MidwayIndicator(
-            lambda letter: events.append(("show", letter)),
-            lambda: events.append("hide"),
-        )
-
-        indicator.observe(True)
+        indicator, events = self.indicator_with_events()
+        indicator.observe(False, True)
+        indicator.observe(None, None)
         indicator.ensure_display()
 
-        self.assertEqual(events, [("show", None), ("show", None)])
+        self.assertEqual(events, [("healthy", "warning"), ("healthy", "warning")])
 
     def test_host_letters_follow_independent_observations(self):
-        events = []
-        indicator = midway_osd.MidwayIndicator(events.append, lambda: events.append("hide"), remote_enabled=True)
+        indicator, events = self.indicator_with_events()
         indicator.observe(False, False)
         indicator.observe(True, None)
         indicator.observe(None, True)
         indicator.observe(False, None)
         indicator.ensure_display()
         indicator.observe(None, False)
-        self.assertEqual(events, ["M", None, "W", "W", "hide"])
+        self.assertEqual(events, [
+            ("warning", "healthy"), ("warning", "warning"),
+            ("healthy", "warning"), ("healthy", "warning"), "hide",
+        ])
+
+    def test_cold_unknown_appears_only_beside_a_warning(self):
+        for healthy, failure, expected in (
+            ((False, None), (True, None), ("warning", "unknown")),
+            ((None, False), (None, True), ("unknown", "warning")),
+        ):
+            with self.subTest(failure=failure):
+                indicator, events = self.indicator_with_events()
+                indicator.observe(None, None)
+                indicator.observe(*healthy)
+                indicator.ensure_display()
+                indicator.observe(*failure)
+                indicator.observe(None, None)
+                indicator.observe(False, False)
+                indicator.ensure_display()
+                self.assertEqual(events, [expected, "hide"])
+
+    def test_first_healthy_report_recolors_a_visible_unknown(self):
+        indicator, events = self.indicator_with_events()
+        indicator.observe(None, True)
+        indicator.observe(False, None)
+        indicator.observe(None, True)
+        indicator.observe(None, False)
+        self.assertEqual(events, [
+            ("unknown", "warning"), ("healthy", "warning"),
+            ("healthy", "warning"), "hide",
+        ])
 
 
 class ChildSupervisionTest(unittest.TestCase):
-    def test_letter_change_replaces_the_renderer(self):
+    def test_color_change_replaces_the_renderer(self):
         renderers = [Mock(), Mock(), Mock()]
         for renderer in renderers:
             renderer.poll.return_value = None
         with (
             patch.object(midway_osd, "_child_process", None),
-            patch.object(midway_osd, "_child_letter", None),
+            patch.object(midway_osd, "_child_states", None),
             patch.object(midway_osd.subprocess, "Popen", side_effect=renderers) as popen,
         ):
-            midway_osd.show("M")
-            midway_osd.show("M")
-            midway_osd.show("W")
+            midway_osd.show(("warning", "unknown"))
+            midway_osd.show(("warning", "unknown"))
+            midway_osd.show(("warning", "healthy"))
             midway_osd.show()
             self.assertEqual(
                 [call.args[0][2:] for call in popen.call_args_list],
-                [["--once", "--letter", "M"], ["--once", "--letter", "W"], ["--once"]],
+                [
+                    ["--once", "--states", "warning", "unknown"],
+                    ["--once", "--states", "warning", "healthy"],
+                    ["--once"],
+                ],
             )
             for renderer in renderers[:2]:
                 renderer.terminate.assert_called_once()
@@ -252,8 +287,15 @@ class ChildSupervisionTest(unittest.TestCase):
 
 
 class StyleTest(unittest.TestCase):
+    def assert_letter_colors(self, style, workstation, electra):
+        self.assertIsNone(getattr(style, "image_layer", None))
+        self.assertEqual(
+            style.image_stylesheet,
+            f"#M {{ fill: {workstation}; }}\n#W {{ fill: {electra}; }}".encode("ascii"),
+        )
+
     def test_restored_asset_and_geometry(self):
-        style = midway_osd.STYLE
+        style = midway_osd._style_for(("warning", "healthy"))
         self.assertTrue(style.image_file.endswith("mw.svg"))
         self.assertTrue(pathlib.Path(style.image_file).exists())
         self.assertEqual(style.fill_alpha, 0.5)
@@ -262,30 +304,39 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(style.offset_x_mm, -62.0)
         self.assertEqual(style.offset_y_mm, 14.0)
 
-    def test_display_uses_midway_resource_name(self):
-        calls = []
-        original = midway_osd.display_on_all_monitors
-        midway_osd.display_on_all_monitors = lambda *args, **kwargs: calls.append(
-            (args, kwargs)
-        )
-        try:
-            midway_osd._display()
-        finally:
-            midway_osd.display_on_all_monitors = original
-
-        self.assertEqual(
-            calls[0][1]["resource_name"],
-            midway_osd.RESOURCE_NAME,
-        )
-        self.assertTrue(calls[0][1]["follow_monitor_changes"])
+    def test_once_shows_both_letters_with_host_colors(self):
+        for flags, workstation, electra in (
+            ([], "#B40000", "#B40000"),
+            (["--letter", "M"], "#B40000", "#50fa7b"),
+            (["--letter", "W"], "#50fa7b", "#B40000"),
+            (["--states", "unknown", "warning"], "#ff79c6", "#B40000"),
+            (["--states", "warning", "unknown"], "#B40000", "#ff79c6"),
+        ):
+            with (
+                self.subTest(flags=flags),
+                patch.dict(os.environ, {"DISPLAY": ":test"}),
+                patch.object(sys, "argv", ["midway-osd", "--once", *flags]),
+                patch.object(midway_osd, "display_on_all_monitors") as display,
+            ):
+                self.assertEqual(midway_osd.main(), 0)
+                (text, duration, style), options = display.call_args
+                self.assertEqual((text, duration), ("MW", midway_osd.FOREVER_SEC))
+                self.assertEqual(options["resource_name"], "midway-osd")
+                self.assertTrue(options["follow_monitor_changes"])
+                self.assert_letter_colors(style, workstation, electra)
 
     def test_offline_render(self):
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / "midway.png"
-            self.assertEqual(
-                midway_osd._render_png(str(output), "1920x1200"),
-                0,
-            )
+            with (
+                patch.object(sys, "argv", ["midway-osd", "--render-png", str(output), "--letter", "W"]),
+                patch.object(midway_osd, "render_surface", return_value=FakeSurface()) as render,
+            ):
+                self.assertEqual(midway_osd.main(), 0)
+            (text, width, height, style), options = render.call_args
+            self.assertEqual((text, width, height), ("MW", 1920, 1200))
+            self.assertEqual(options["monitor_mm"], (518, 324))
+            self.assert_letter_colors(style, "#50fa7b", "#B40000")
             self.assertEqual(output.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
 

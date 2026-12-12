@@ -3,80 +3,175 @@ set -u
 export LC_ALL=C
 
 status_file=${MIDWAY_REMOTE_STATUS_FILE:-${XDG_RUNTIME_DIR:-/tmp}/midway-remote-status-${UID}.tsv}
-
-unknown_record() {
-    printf 'unknown\t0\t0\t%s\t0\n' "$1"
-}
+tab=$'\t'
+epoch='(0|[1-9][0-9]{0,17})'
+retry_seconds=300
+reconcile_seconds=600
+if [[ -f ${XDG_CONFIG_HOME:-$HOME/.config}/midway-status/one-minute-polling ]]; then
+    retry_seconds=60
+    reconcile_seconds=60
+fi
 
 validate_record() {
-    local source=$1 record code tab=$'\t'
-    local epoch='(0|[1-9][0-9]{0,17})'
-    local schema="^([a-z]+)$tab$epoch$tab$epoch$tab([a-z-]+)$tab$epoch$"
+    local source=$1 record code state expiry checked_at reason aea_expiry
+    local schema="^([a-z]+)$tab$epoch$tab$epoch$tab([a-z-]+)$tab$epoch"
+    [[ $source == cache ]] && schema+="($tab(observed|estimated))?"
 
     # Bash variables cannot contain a NUL byte. A complete checker record uses fewer than 256 bytes.
     if IFS= read -r -d '' -n 256 record; then
         return 65
     fi
     record=${record%$'\n'}
-    [[ $record =~ $schema ]] || return 65
-    case ${BASH_REMATCH[1]}/${BASH_REMATCH[4]} in
+    [[ $record =~ $schema$ ]] || return 65
+    state=${BASH_REMATCH[1]} expiry=${BASH_REMATCH[2]} checked_at=${BASH_REMATCH[3]}
+    reason=${BASH_REMATCH[4]} aea_expiry=${BASH_REMATCH[5]}
+    case $state/$reason in
         valid/server|valid/cache) code=0 ;;
         expired/local|missing/local|invalid/server|invalid/cache|\
         invalid/aea-cookie|invalid/aea-missing|invalid/aea-posture) code=1 ;;
         unknown/network|unknown/response|unknown/cookie-read|unknown/cache) code=2 ;;
         unknown/ssh|unknown/workstation-session|unknown/stale)
-            [[ $source == cache ]] || return 65
+            [[ $source == cache && $expiry == 0 && $checked_at == 0 && $aea_expiry == 0 ]] || return 65
             code=2 ;;
         *) return 65 ;;
     esac
+    case $state in valid|invalid|expired) (( expiry > 0 )) || return 65 ;; esac
     printf '%s\n' "$record" || return 74
     return "$code"
 }
 
 checked_record() {
-    "$@" 2>/dev/null | validate_record checker
+    "$@" 9>&- 2>/dev/null | validate_record checker
     local codes=("${PIPESTATUS[@]}")
     (( codes[1] <= 2 && codes[0] == codes[1] ))
 }
 
-read_cache() {
-    local modified now code
-    # Atomic replacement can change the path between the time check and the read.
-    if [[ -f $status_file && ! -L $status_file ]] &&
-        { exec 3< "$status_file"; } 2>/dev/null &&
-        [[ -O /dev/fd/3 ]] &&
-        modified=$(stat -Lc %Y /dev/fd/3) && now=$(date +%s) &&
-        (( modified <= now && now - modified <= 150 )); then
-        validate_record cache <&3
-        code=$?
-        (( code <= 2 )) && return "$code"
+use_record() {
+    local received_at=$2
+    IFS=$tab read -r status expiry observed_at reason aea_expiry provenance <<< "$1"
+    if [[ $status == unknown && $expiry == 0 ]]; then
+        provenance=
+        observed_at=0
+        aea_expiry=0
+    else
+        if (( observed_at == 0 || observed_at > received_at )); then observed_at=$received_at; fi
+        provenance=${provenance:-observed}
+        [[ $status != unknown ]] || provenance=estimated
     fi
-    unknown_record stale
-    return 2
 }
 
-if (( $# == 0 )); then
-    read_cache
-    exit $?
-fi
-if [[ $# != 2 || $1 != --poll || -z $2 ]]; then
+load_cache() {
+    local record
+    # The file time dates the last attempt. Field three dates the last useful observation.
+    [[ -f /dev/stdin && -O /dev/stdin ]] || return 1
+    last_attempt=$(stat -Lc %Y /dev/stdin) || return 1
+    [[ $last_attempt =~ ^$epoch$ ]] && (( last_attempt <= now )) || return 1
+    record=$(validate_record cache)
+    (( $? <= 2 )) || return 1
+    use_record "$record" "$last_attempt"
+}
+
+schedule_check() {
+    local deadline
+    next_check=$((last_attempt + retry_seconds))
+    [[ $provenance == observed ]] || return 0
+    [[ $status == valid || $reason == aea-* ]] || return 0
+
+    deadline=$((observed_at + reconcile_seconds))
+    if (( expiry < deadline )); then deadline=$expiry; fi
+    if [[ $status == valid || $reason == aea-posture ]] && (( aea_expiry > 0 && aea_expiry < deadline )); then
+        deadline=$aea_expiry
+    fi
+    if (( deadline > last_attempt )); then
+        next_check=$deadline
+    else
+        # An old checker result can arrive after its own deadline.
+        provenance=estimated
+    fi
+}
+
+write_record() {
+    printf '%s\t%s\t%s\t%s\t%s%s\n' \
+        "$status" "$expiry" "$observed_at" "$reason" "$aea_expiry" "${provenance:+$tab$provenance}"
+}
+
+show_snapshot() {
+    if [[ $status == unknown && $expiry == 0 ]]; then
+        if (( now >= next_check )); then reason=stale; fi
+    else
+        if (( now >= next_check )); then provenance=estimated; fi
+        if [[ $status == unknown ]]; then
+            status=valid
+            reason=local
+        fi
+        if [[ $status != missing && $status != expired ]] && (( expiry > 0 && now >= expiry )); then
+            status=expired
+            reason=local
+            provenance=estimated
+        elif [[ $status == valid || $reason == aea-posture ]] && (( aea_expiry > 0 && now >= aea_expiry )); then
+            status=invalid
+            reason=aea-cookie
+            provenance=estimated
+        fi
+    fi
+    write_record || return 74
+    case $status in valid) return 0 ;; unknown) return 2 ;; *) return 1 ;; esac
+}
+
+poll_remote() {
+    local host=$1 local_record remote_record remote_status remote_expiry failure=ssh
+    local checker=${MIDWAY_STATUS_COMMAND:-${HOME:-}/.dotfiles/bin/midway-status}
+    # The remote shell expands HOME on the host that owns the credentials.
+    # shellcheck disable=SC2016
+    local remote_checker='exec "$HOME/.dotfiles/bin/midway-status"'
+    if ! local_record=$(checked_record "$checker" --session-only) || [[ $local_record != valid"$tab"* ]]; then
+        failure=workstation-session
+    elif remote_record=$(checked_record timeout --kill-after=2s 20s \
+        ssh -nT -o BatchMode=yes -o ConnectTimeout=5 -o ClearAllForwardings=yes \
+        -- "$host" "$remote_checker"); then
+        IFS=$tab read -r remote_status remote_expiry _ <<< "$remote_record"
+        if [[ $remote_status != unknown || ( $status == unknown && $remote_expiry != 0 ) ]]; then
+            use_record "$remote_record" "$now"
+            return
+        fi
+    fi
+    if [[ $status == unknown && $expiry == 0 ]]; then
+        reason=$failure
+    else
+        provenance=estimated
+    fi
+}
+
+if (( $# != 0 )) && [[ $# != 2 || $1 != --poll || -z $2 ]]; then
     printf 'Usage: midway-remote-status [--poll SSH_ALIAS]\n' >&2
     exit 64
 fi
 
-local_checker=${MIDWAY_STATUS_COMMAND:-${HOME:-}/.dotfiles/bin/midway-status}
-if local_record=$(checked_record "$local_checker" --session-only) && [[ $local_record == valid$'\t'* ]]; then
-    # The remote shell expands HOME on the host that owns the credentials.
-    # shellcheck disable=SC2016
-    record=$(checked_record timeout --kill-after=2s 20s \
-        ssh -nT -o BatchMode=yes -o ConnectTimeout=5 -o ClearAllForwardings=yes \
-        -- "$2" 'exec "$HOME/.dotfiles/bin/midway-status"') || record=$(unknown_record ssh)
-else
-    record=$(unknown_record workstation-session)
+if (( $# )); then
+    umask 077
+    mkdir -p -- "$(dirname -- "$status_file")" || exit 1
+    # Concurrent ticks must see the result of the first poll before they decide to use SSH.
+    lock_file=${status_file}.lock
+    [[ ! -L $lock_file && ( ! -e $lock_file || ( -f $lock_file && -O $lock_file ) ) ]] || exit 1
+    exec 9>> "$lock_file" || exit 1
+    flock 9 || exit 1
 fi
 
-umask 077
-mkdir -p -- "$(dirname -- "$status_file")" || exit 1
+now=${MIDWAY_NOW:-$(date +%s)}
+[[ $now =~ ^$epoch$ ]] || exit 64
+if [[ -f $status_file && ! -L $status_file ]] && load_cache 2>/dev/null < "$status_file"; then
+    schedule_check
+else
+    use_record $'unknown\t0\t0\tstale\t0' "$now"
+    next_check=0
+fi
+if (( $# == 0 )); then
+    show_snapshot
+    exit $?
+fi
+(( now >= next_check )) || exit 0
+
+poll_remote "$2"
 temp_file=$(mktemp -- "${status_file}.tmp.XXXXXXXX") || exit 1
 trap 'rm -f -- "$temp_file"' EXIT
-printf '%s\n' "$record" > "$temp_file" && mv -fT -- "$temp_file" "$status_file"
+write_record > "$temp_file" && touch -d "@$now" -- "$temp_file" && mv -fT -- "$temp_file" "$status_file"

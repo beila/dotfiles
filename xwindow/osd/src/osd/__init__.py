@@ -142,6 +142,7 @@ class OSDStyle:
 
     # An SVG layer keeps its position inside the document.
     image_layer: str | None = None
+    image_stylesheet: bytes | None = None
 
     # Alpha threshold for the XShape mask (0..255). Pixels with alpha at or
     # above this become opaque; everything else is clipped.
@@ -231,6 +232,8 @@ def _render_with_image(ctx, w, h, s):
     from gi.repository import Rsvg
 
     handle = Rsvg.Handle.new_from_file(s.image_file)
+    if s.image_stylesheet is not None:
+        handle.set_stylesheet(s.image_stylesheet)
     dimensions = handle.get_intrinsic_dimensions()
     viewbox = dimensions[5] if dimensions[4] else None
     if viewbox is not None and viewbox.width > 0 and viewbox.height > 0:

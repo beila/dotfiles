@@ -115,15 +115,15 @@ same=$(render_pair valid eight-hours)
 [[ $same == *"Workstation (M)"*"Midway remaining: 9h 0m"*"Electra (W)"*"Midway remaining: 8h 0m"* ]]
 [[ $same == *"Electra (W)"*"Last remote report:"* ]]
 different=$(render_pair valid expiring)
-[[ ${different%%$'\n'*} == "<txt><span color='#50fa7b'>●</span> Local  <span color='#F8BB3D'>●</span> Electra</txt>" ]]
+[[ ${different%%$'\n'*} == "<txt><span color='#50fa7b'>●</span><span color='#F8BB3D'>●</span> MW</txt>" ]]
 same_red_different_status=$(render_pair critical invalid)
-[[ ${same_red_different_status%%$'\n'*} == *"Local"*"Electra"* ]]
+[[ ${same_red_different_status%%$'\n'*} == "<txt><span color='#ff5555'>●</span><span color='#ff5555'>●</span> MW</txt>" ]]
 aea_differs=$(render_pair valid aea-expired)
 [[ ${aea_differs%%$'\n'*} == "<txt><span color='#50fa7b'>●</span> MW</txt>" ]]
 [[ $aea_differs == *"Electra (W)"*"AEA cookie expired"* ]]
 write_status "$TMP/offline" unknown 0 1000 ssh 0
 offline=$(render_pair valid offline)
-[[ $offline == *"Local  <span color='#ff79c6'>?</span> Electra"* ]]
+[[ ${offline%%$'\n'*} == "<txt><span color='#50fa7b'>●</span><span color='#ff79c6'>?</span> MW</txt>" ]]
 [[ $offline == *"SSH could not retrieve"* ]]
 write_status "$TMP/skipped" unknown 0 1000 workstation-session 0
 skipped=$(render_pair expired skipped)
@@ -137,7 +137,7 @@ remote_tip=${estimated#*"Electra (W)"}
 [[ $remote_tip != *verified* ]]
 write_status "$TMP/estimated-expired" expired 999 800 local 7000 estimated
 estimated_expired=$(render_pair valid estimated-expired)
-[[ $estimated_expired == *"Local  <span color='#ff5555'>●</span> Electra"* ]]
+[[ ${estimated_expired%%$'\n'*} == "<txt><span color='#50fa7b'>●</span><span color='#ff5555'>●</span> MW</txt>" ]]
 [[ $estimated_expired == *"Electra (W)"*"Estimated from the last remote report"*"Midway session expired"* ]]
 [[ $estimated_expired != *"Run mwinit"* ]]
 

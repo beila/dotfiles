@@ -47,7 +47,7 @@ The mount runs in the foreground under systemd, creates its mount point before s
 - gnome-flashback systemd drop-ins (xmonad session requires `gnome-flashback.target` + service-restart override).
 - Declares `random-lockscreen` via `dotfiles.schedule.jobs` plus `hangul-osd`, `zoom-osd`, and `midway-osd` as `systemd.user.services.*` units (`PartOf=graphical-session.target`). All require the graphical session; hangul-osd additionally requires the panel-private interface on the IBus private message bus. Midway OSD watches cookie and shared-status cache changes and follows RandR monitor changes. It checks Midway and AEA through the shared status command every minute but filters AEA-only failures from its visual state. Every five seconds, it checks that a Midway-invalid renderer child still exists.
 
-Taygeta's private host module enables `midway-remote-status.timer` for its graphical session. The timer wakes every minute to check the next refresh deadline. The panel and `midway-osd` read the local snapshot between SSH checks. A remote Midway expiry can activate Electra’s letter while the workstation is offline.
+Taygeta's private host module enables `midway-remote-status.timer` for its graphical session. The timer wakes every minute to check the next refresh deadline. The panel and `midway-osd` read the local snapshot between SSH checks. A remote Midway expiry can turn the `W` in the paired OSD glyph red while the workstation is offline.
 
 ## schedule.nix
 
