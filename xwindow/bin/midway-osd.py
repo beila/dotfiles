@@ -1,11 +1,10 @@
 """
 midway-osd — persistent, click-through MW overlay while work auth is unusable.
 
-The daemon consumes the same `midway-status` TSV result as midway-genmon.
-Only definite Midway invalid states show the overlay; AEA-only failures are
-left to the genmon tooltip and the authentication guard. An explicit unknown
-state preserves the last definite state, avoiding a false transition during a
-transient network failure.
+The daemon uses the same Midway status records as the panel. An unusable
+Midway session shows its host's letter. AEA failures appear in the tooltip.
+During an outage, the remote checker estimates expiry from the last report.
+A host with unknown status keeps its previous display state.
 
 Cookie and status-cache directory watches make authentication changes visible
 immediately. A one-shot timer catches local expiry without a file change, and
@@ -87,33 +86,48 @@ def _status_cache_file() -> str:
     )
 
 
+def _remote_cache_file() -> str:
+    return os.environ.get(
+        "MIDWAY_REMOTE_STATUS_FILE",
+        os.path.join(
+            os.environ.get("XDG_RUNTIME_DIR") or "/tmp",
+            f"midway-remote-status-{os.getuid()}.tsv",
+        ),
+    )
+
+
 def midway_status(
-    run=subprocess.run,
+    run=subprocess.run, *, remote=False,
 ) -> tuple[bool | None, int | None]:
     """Return (invalid, next_expiry).
 
-    invalid=True means a definite Midway failure, False means the OSD should
-    stay hidden, and None means live verification is unavailable. AEA-only
-    failures hide the OSD but remain invalid to other status consumers.
-    Malformed output or an execution failure is fail-safe invalid.
+    True shows the host's letter. False hides it. None preserves its last
+    display state. The remote checker can report an estimated expiry.
     """
+    command = _status_command()
+    unavailable = None if remote else True
+    if remote:
+        command = os.environ.get(
+            "MIDWAY_REMOTE_STATUS_COMMAND",
+            os.path.expanduser("~/.dotfiles/xwindow/bin/midway-remote-status"),
+        )
     try:
         proc = run(
-            [_status_command()],
+            [command],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
         )
     except (OSError, ValueError) as error:
-        sys.stderr.write(f"midway-osd: cannot run midway-status: {error}\n")
-        return True, None
+        sys.stderr.write(f"midway-osd: cannot run {command}: {error}\n")
+        return unavailable, None
 
     lines = proc.stdout.splitlines()
     if not lines:
-        return True, None
+        return unavailable, None
     fields = lines[0].split("\t")
     if len(fields) < 2:
-        return True, None
+        return unavailable, None
 
     state = fields[0]
     try:
@@ -124,21 +138,18 @@ def midway_status(
 
     if state == "valid" and proc.returncode == 0 and expiry is not None:
         return False, expiry
-    # AEA (Amazon Enterprise Access) failures belong to the genmon tooltip
-    # and the auth guard, not this overlay. Hide for ANY aea* reason
-    # (aea-missing / aea-cookie / aea-posture and any future variant) rather
-    # than a fixed set. Only a genuine Midway failure — a local cookie that
-    # is missing/expired, or a server "not authenticated" — shows the OSD.
+    # The panel reports AEA failures separately from Midway expiry.
     if state == "invalid" and reason.startswith("aea"):
         return False, expiry
     if state in {"invalid", "expired", "missing"}:
         return True, expiry
     if state == "unknown":
         return None, expiry
-    return True, None
+    return unavailable, None
 
 
 _child_process: subprocess.Popen | None = None
+_child_letter: str | None = None
 
 
 def _child_is_running() -> bool:
@@ -161,14 +172,20 @@ def _display() -> None:
     )
 
 
-def show() -> None:
-    global _child_process
+def show(letter: str | None = None) -> None:
+    global _child_process, _child_letter
     if _child_is_running():
-        return
+        if letter == _child_letter:
+            return
+        hide()
+    command = [sys.executable, os.path.abspath(__file__), "--once"]
+    if letter:
+        command.extend(["--letter", letter])
     _child_process = subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--once"],
+        command,
         stdin=subprocess.DEVNULL,
     )
+    _child_letter = letter
 
 
 def hide() -> None:
@@ -188,26 +205,34 @@ def hide() -> None:
 
 
 class MidwayIndicator:
-    """Keep the display aligned with the latest definite status."""
+    """Keep each letter aligned with its host's latest status."""
 
-    def __init__(self, show_osd=show, hide_osd=hide):
+    def __init__(self, show_osd=show, hide_osd=hide, *, remote_enabled=False):
         self._show = show_osd
         self._hide = hide_osd
-        self._invalid = False
+        self._remote_enabled = remote_enabled
+        self._local_invalid = False
+        self._remote_invalid = False
 
-    def observe(self, invalid: bool | None) -> None:
-        if invalid is None:
+    def observe(self, invalid: bool | None, remote_invalid: bool | None = None) -> None:
+        was_visible = self._local_invalid or self._remote_invalid
+        if invalid is not None:
+            self._local_invalid = invalid
+        if remote_invalid is not None:
+            self._remote_invalid = remote_invalid
+        if invalid is None and remote_invalid is None:
             return
-        if invalid:
-            self._invalid = True
-            self._show()
-        elif self._invalid:
-            self._invalid = False
+        if self._local_invalid or self._remote_invalid:
+            self.ensure_display()
+        elif was_visible:
             self._hide()
 
     def ensure_display(self) -> None:
-        if self._invalid:
-            self._show()
+        if self._local_invalid:
+            letter = "M" if self._remote_enabled and not self._remote_invalid else None
+            self._show(letter)
+        elif self._remote_invalid:
+            self._show("W")
 
 
 def _run_daemon() -> int:
@@ -224,7 +249,9 @@ def _run_daemon() -> int:
 
     from gi.repository import Gio, GLib
 
-    indicator = MidwayIndicator()
+    config_dir = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    remote_enabled = os.path.isfile(os.path.join(config_dir, "midway-status", "remote-label"))
+    indicator = MidwayIndicator(remote_enabled=remote_enabled)
     expiry_source: int | None = None
 
     def on_expiry() -> bool:
@@ -236,20 +263,27 @@ def _run_daemon() -> int:
     def evaluate() -> None:
         nonlocal expiry_source
         invalid, expiry = midway_status()
-        indicator.observe(invalid)
+        remote_invalid, remote_expiry = midway_status(remote=True) if remote_enabled else (None, None)
+        indicator.observe(invalid, remote_invalid)
 
         if expiry_source is not None:
             GLib.source_remove(expiry_source)
             expiry_source = None
 
-        if invalid is not True and expiry is not None and expiry > 0:
-            delay = max(1, expiry - int(time.time()) + 1)
-            expiry_source = GLib.timeout_add_seconds(delay, on_expiry)
+        now = int(time.time())
+        deadlines = [
+            end for failed, end in ((invalid, expiry), (remote_invalid, remote_expiry))
+            if failed is not True and end is not None and end > now
+        ]
+        if deadlines:
+            expiry_source = GLib.timeout_add_seconds(min(deadlines) - now + 1, on_expiry)
 
     targets = {
         os.path.abspath(_cookie_file()),
         os.path.abspath(_status_cache_file()),
     }
+    if remote_enabled:
+        targets.add(os.path.abspath(_remote_cache_file()))
     monitors = []
 
     def on_directory_change(_monitor, changed, other, _event) -> None:
@@ -325,8 +359,11 @@ def main() -> int:
     parser.add_argument("--render-png", metavar="PATH")
     parser.add_argument("--screen", default="1920x1200", metavar="WxH")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--letter", choices=("M", "W"), help="Render one host's letter.")
     args = parser.parse_args()
 
+    if args.letter:
+        STYLE.image_layer = f"#{args.letter}"
     if args.render_png:
         return _render_png(args.render_png, args.screen)
     if args.once:

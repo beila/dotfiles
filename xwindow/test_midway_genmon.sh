@@ -6,12 +6,16 @@ MIDWAY="$ROOT/xwindow/bin/midway-genmon"
 PANEL="$ROOT/xfce4.configsymlink/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+export XDG_CONFIG_HOME="$TMP/config"
 
 write_status() {
     local path=$1 status=$2 expiry=$3 checked_at=${4:-1000} reason=${5:-server}
-    local aea_expiry=${6:-7000}
-    printf '#!/usr/bin/env bash\nprintf "%%s\\\\t%%s\\\\t%%s\\\\t%%s\\\\t%%s\\\\n" %q %q %q %q %q\n' \
-        "$status" "$expiry" "$checked_at" "$reason" "$aea_expiry" > "$path"
+    local aea_expiry=${6:-7000} record
+    printf -v record '%s\t%s\t%s\t%s\t%s' "$status" "$expiry" "$checked_at" "$reason" "$aea_expiry"
+    if [[ -n ${7-} ]]; then
+        record+=$'\t'"$7"
+    fi
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "$record" > "$path"
     chmod +x "$path"
 }
 
@@ -98,5 +102,43 @@ missing=$(MIDWAY_STATUS_COMMAND="$TMP/missing" MIDWAY_NOW=1000 bash "$MIDWAY")
 rg -q '<value type="int" value="7"/>' "$PANEL"
 rg -q 'xwindow/bin/midway-genmon' "$PANEL"
 rg -q '<property name="update-period" type="int" value="30000"/>' "$PANEL"
+
+mkdir -p "$XDG_CONFIG_HOME/midway-status"
+printf '%s\n' Electra > "$XDG_CONFIG_HOME/midway-status/remote-label"
+render_pair() {
+    MIDWAY_STATUS_COMMAND="$TMP/$1" MIDWAY_REMOTE_STATUS_COMMAND="$TMP/$2" \
+        MIDWAY_NOW=1000 bash "$MIDWAY"
+}
+
+same=$(render_pair valid eight-hours)
+[[ ${same%%$'\n'*} == "<txt><span color='#50fa7b'>●</span> MW</txt>" ]]
+[[ $same == *"Workstation (M)"*"Midway remaining: 9h 0m"*"Electra (W)"*"Midway remaining: 8h 0m"* ]]
+[[ $same == *"Electra (W)"*"Last remote report:"* ]]
+different=$(render_pair valid expiring)
+[[ ${different%%$'\n'*} == "<txt><span color='#50fa7b'>●</span> Local  <span color='#F8BB3D'>●</span> Electra</txt>" ]]
+same_red_different_status=$(render_pair critical invalid)
+[[ ${same_red_different_status%%$'\n'*} == *"Local"*"Electra"* ]]
+aea_differs=$(render_pair valid aea-expired)
+[[ ${aea_differs%%$'\n'*} == "<txt><span color='#50fa7b'>●</span> MW</txt>" ]]
+[[ $aea_differs == *"Electra (W)"*"AEA cookie expired"* ]]
+write_status "$TMP/offline" unknown 0 1000 ssh 0
+offline=$(render_pair valid offline)
+[[ $offline == *"Local  <span color='#ff79c6'>?</span> Electra"* ]]
+[[ $offline == *"SSH could not retrieve"* ]]
+write_status "$TMP/skipped" unknown 0 1000 workstation-session 0
+skipped=$(render_pair expired skipped)
+[[ $skipped == *"Workstation (M)"*"Midway session expired"*"Electra (W)"*"SSH check skipped"* ]]
+
+write_status "$TMP/estimated" valid 33400 900 server 7000 estimated
+estimated=$(render_pair valid estimated)
+[[ ${estimated%%$'\n'*} == "<txt><span color='#50fa7b'>●</span> MW</txt>" ]]
+remote_tip=${estimated#*"Electra (W)"}
+[[ $remote_tip == *"Estimated from the last remote report"*"Midway session likely active"*"AEA remaining: 1h 40m"* ]]
+[[ $remote_tip != *verified* ]]
+write_status "$TMP/estimated-expired" expired 999 800 local 7000 estimated
+estimated_expired=$(render_pair valid estimated-expired)
+[[ $estimated_expired == *"Local  <span color='#ff5555'>●</span> Electra"* ]]
+[[ $estimated_expired == *"Electra (W)"*"Estimated from the last remote report"*"Midway session expired"* ]]
+[[ $estimated_expired != *"Run mwinit"* ]]
 
 printf 'midway genmon tests passed\n'

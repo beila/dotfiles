@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import Mock, patch
 
 
 class FakeStyle:
@@ -130,12 +131,28 @@ class StatusTest(unittest.TestCase):
             (True, None),
         )
 
+    def test_unreadable_remote_checker_preserves_state(self):
+        def missing(*_args, **_kwargs):
+            raise FileNotFoundError("missing remote checker")
+
+        self.assertEqual(midway_osd.midway_status(missing, remote=True), (None, None))
+
+    def test_remote_letter_uses_estimated_midway_expiry(self):
+        for state, reason, code, show_letter in (
+            ("valid", "server", 0, False),
+            ("invalid", "aea-cookie", 1, False),
+            ("expired", "local", 1, True),
+        ):
+            record = f"{state}\t1500\t1000\t{reason}\t1200\testimated\n"
+            run = Mock(return_value=subprocess.CompletedProcess([], code, stdout=record))
+            self.assertEqual(midway_osd.midway_status(run, remote=True), (show_letter, 1500))
+
 
 class IndicatorTest(unittest.TestCase):
     def test_invalid_reasserts_display_and_unknown_preserves_state(self):
         events = []
         indicator = midway_osd.MidwayIndicator(
-            lambda: events.append("show"),
+            lambda letter: events.append(("show", letter)),
             lambda: events.append("hide"),
         )
 
@@ -146,22 +163,54 @@ class IndicatorTest(unittest.TestCase):
         indicator.observe(False)
         indicator.observe(False)
 
-        self.assertEqual(events, ["show", "show", "hide"])
+        self.assertEqual(events, [("show", None), ("show", None), "hide"])
 
     def test_health_check_recovers_a_lost_invalid_display(self):
         events = []
         indicator = midway_osd.MidwayIndicator(
-            lambda: events.append("show"),
+            lambda letter: events.append(("show", letter)),
             lambda: events.append("hide"),
         )
 
         indicator.observe(True)
         indicator.ensure_display()
 
-        self.assertEqual(events, ["show", "show"])
+        self.assertEqual(events, [("show", None), ("show", None)])
+
+    def test_host_letters_follow_independent_observations(self):
+        events = []
+        indicator = midway_osd.MidwayIndicator(events.append, lambda: events.append("hide"), remote_enabled=True)
+        indicator.observe(False, False)
+        indicator.observe(True, None)
+        indicator.observe(None, True)
+        indicator.observe(False, None)
+        indicator.ensure_display()
+        indicator.observe(None, False)
+        self.assertEqual(events, ["M", None, "W", "W", "hide"])
 
 
 class ChildSupervisionTest(unittest.TestCase):
+    def test_letter_change_replaces_the_renderer(self):
+        renderers = [Mock(), Mock(), Mock()]
+        for renderer in renderers:
+            renderer.poll.return_value = None
+        with (
+            patch.object(midway_osd, "_child_process", None),
+            patch.object(midway_osd, "_child_letter", None),
+            patch.object(midway_osd.subprocess, "Popen", side_effect=renderers) as popen,
+        ):
+            midway_osd.show("M")
+            midway_osd.show("M")
+            midway_osd.show("W")
+            midway_osd.show()
+            self.assertEqual(
+                [call.args[0][2:] for call in popen.call_args_list],
+                [["--once", "--letter", "M"], ["--once", "--letter", "W"], ["--once"]],
+            )
+            for renderer in renderers[:2]:
+                renderer.terminate.assert_called_once()
+                renderer.wait.assert_called_once()
+
     def test_reaped_child_is_reported_as_not_running(self):
         original_child_process = midway_osd._child_process
         midway_osd._child_process = types.SimpleNamespace(poll=lambda: 0)

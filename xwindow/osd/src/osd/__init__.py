@@ -140,6 +140,9 @@ class OSDStyle:
     # the font renderers and is rasterised at the target monitor's pixel size.
     image_file: str | None = None
 
+    # An SVG layer keeps its position inside the document.
+    image_layer: str | None = None
+
     # Alpha threshold for the XShape mask (0..255). Pixels with alpha at or
     # above this become opaque; everything else is clipped.
     alpha_threshold: int = 128
@@ -247,7 +250,7 @@ def _render_with_image(ctx, w, h, s):
     viewport.y = 0.0
     viewport.width = source_w
     viewport.height = source_h
-    handle.render_document(ctx, viewport)
+    handle.render_layer(ctx, s.image_layer, viewport)
     ctx.pop_group_to_source()
     ctx.paint_with_alpha(s.fill_alpha)
 

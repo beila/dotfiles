@@ -10,20 +10,6 @@ case $now in
     ''|*[!0-9]*) now=$(date +%s) ;;
 esac
 
-status_output=$("$status_command" 2>/dev/null)
-IFS=$'\t' read -r status expiry checked_at reason aea_expiry <<<"$status_output"
-status=${status:-unknown}
-expiry=${expiry:-0}
-checked_at=${checked_at:-0}
-reason=${reason:-unknown}
-aea_expiry=${aea_expiry:-0}
-case $expiry in
-    ''|*[!0-9]*) expiry=0 ;;
-esac
-case $aea_expiry in
-    ''|*[!0-9]*) aea_expiry=0 ;;
-esac
-
 format_expiry() {
     date -d "@$1" '+%a %d %b %Y, %H:%M %Z' 2>/dev/null || printf '%s' "$1"
 }
@@ -41,7 +27,7 @@ format_remaining() {
     fi
 }
 
-print_midway_indicator() {
+midway_color() {
     local expiry_value=$1 remaining color
     remaining=$((expiry_value - now))
     if ((remaining < critical_seconds)); then
@@ -51,48 +37,87 @@ print_midway_indicator() {
     else
         color='#50fa7b'
     fi
-    printf "<txt><span color='%s'>●</span> MW</txt>\n" "$color"
+    printf '%s' "$color"
 }
 
-if [[ $status == valid ]] && ((expiry > now)); then
-    remaining=$((expiry - now))
-    print_midway_indicator "$expiry"
-    aea_remaining=$((aea_expiry - now))
-    printf '<tool>Midway and AEA verified\nMidway expires: %s\nMidway remaining: %s\nAEA expires: %s\nAEA remaining: %s</tool>\n' \
-        "$(format_expiry "$expiry")" "$(format_remaining "$remaining")" \
-        "$(format_expiry "$aea_expiry")" "$(format_remaining "$aea_remaining")"
-elif [[ $status == invalid && $reason == aea-cookie ]]; then
-    print_midway_indicator "$expiry"
-    printf '<tool>AEA cookie expired\nExpired: %s\nMidway expires: %s\nMidway remaining: %s\nRun mwinit to authenticate.</tool>\n' \
-        "$(format_expiry "$aea_expiry")" "$(format_expiry "$expiry")" \
-        "$(format_remaining $((expiry - now)))"
-elif [[ $status == invalid && $reason == aea-missing ]]; then
-    print_midway_indicator "$expiry"
-    printf '<tool>No AEA cookie found\nMidway expires: %s\nMidway remaining: %s\nRun mwinit to authenticate.</tool>\n' \
-        "$(format_expiry "$expiry")" "$(format_remaining $((expiry - now)))"
-elif [[ $status == invalid && $reason == aea-posture ]]; then
-    print_midway_indicator "$expiry"
-    printf '<tool>AEA posture rejected\nAEA cookie expires: %s\nMidway expires: %s\nMidway remaining: %s\nRun mwinit to authenticate.</tool>\n' \
-        "$(format_expiry "$aea_expiry")" "$(format_expiry "$expiry")" \
-        "$(format_remaining $((expiry - now)))"
-elif [[ $status == invalid ]]; then
-    printf "<txt><span color='#ff5555'>●</span> MW</txt>\n"
-    printf '<tool>Midway session rejected by server\nCookie expires: %s\nRun mwinit to authenticate.</tool>\n' \
-        "$(format_expiry "$expiry")"
-elif [[ $status == expired ]]; then
-    printf "<txt><span color='#ff5555'>●</span> MW</txt>\n"
-    printf '<tool>Midway session expired\nExpired: %s\nRun mwinit to authenticate.</tool>\n' \
-        "$(format_expiry "$expiry")"
-elif [[ $status == missing ]]; then
-    printf "<txt><span color='#ff5555'>●</span> MW</txt>\n"
-    printf '<tool>No Midway session found\nRun mwinit to authenticate.</tool>\n'
-else
-    printf "<txt><span color='#ff79c6'>?</span> MW</txt>\n"
-    if ((expiry > now)); then
-        remaining=$((expiry - now))
-        printf '<tool>Midway verification unavailable\nCookie expires: %s\nRemaining: %s\nLocal expiry is not proof of authentication.</tool>\n' \
-            "$(format_expiry "$expiry")" "$(format_remaining "$remaining")"
+describe_status() {
+    local status expiry checked_at reason aea_expiry provenance color='#ff5555' glyph=●
+    local session_details summary
+    IFS=$'\t' read -r status expiry checked_at reason aea_expiry provenance <<<"$1"
+    [[ $expiry =~ ^[0-9]+$ ]] || expiry=0
+    [[ $aea_expiry =~ ^[0-9]+$ ]] || aea_expiry=0
+    panel_state=$status
+    if [[ $status == valid || ($status == invalid && $reason == aea-*) ]] && ((expiry > now)); then
+        color=$(midway_color "$expiry")
+        printf -v session_details 'Midway expires: %s\nMidway remaining: %s' \
+            "$(format_expiry "$expiry")" "$(format_remaining $((expiry - now)))"
+        if [[ $status == valid ]]; then
+            summary='Midway and AEA verified'
+            [[ $provenance == estimated ]] && summary='Midway session likely active'
+            if ((aea_expiry > 0)); then
+                printf -v tooltip '%s\n%s\nAEA expires: %s\nAEA remaining: %s' \
+                    "$summary" "$session_details" "$(format_expiry "$aea_expiry")" "$(format_remaining $((aea_expiry - now)))"
+            else
+                printf -v tooltip '%s\n%s\nAEA expiry unavailable' "$summary" "$session_details"
+            fi
+        else
+            panel_state=valid
+            case $reason in
+                aea-cookie) printf -v tooltip 'AEA cookie expired\nExpired: %s' "$(format_expiry "$aea_expiry")" ;;
+                aea-missing) tooltip='No AEA cookie found' ;;
+                aea-posture) printf -v tooltip 'AEA posture rejected\nAEA cookie expires: %s' "$(format_expiry "$aea_expiry")" ;;
+                *) tooltip='AEA verification failed' ;;
+            esac
+            printf -v tooltip '%s\n%s\nRun mwinit to authenticate.' "$tooltip" "$session_details"
+        fi
+    elif [[ $status == invalid && $reason != aea-* ]]; then
+        printf -v tooltip 'Midway session rejected by server\nCookie expires: %s\nRun mwinit to authenticate.' \
+            "$(format_expiry "$expiry")"
+    elif [[ $status == expired ]]; then
+        printf -v tooltip 'Midway session expired\nExpired: %s\nRun mwinit to authenticate.' "$(format_expiry "$expiry")"
+    elif [[ $status == missing ]]; then
+        tooltip=$'No Midway session found\nRun mwinit to authenticate.'
     else
-        printf '<tool>Midway verification unavailable\nNo usable local session timestamp found.</tool>\n'
+        panel_state=unknown
+        color='#ff79c6'
+        glyph='?'
+        case $reason in
+            workstation-session) tooltip='SSH check skipped because workstation Midway could not be verified.' ;;
+            ssh) tooltip='SSH could not retrieve the remote Midway status.' ;;
+            stale) tooltip='Waiting for a fresh remote Midway status.' ;;
+            *)
+                if ((expiry > now)); then
+                    printf -v tooltip 'Midway verification unavailable\nCookie expires: %s\nRemaining: %s\nLocal expiry is not proof of authentication.' \
+                        "$(format_expiry "$expiry")" "$(format_remaining $((expiry - now)))"
+                else
+                    tooltip=$'Midway verification unavailable\nNo usable local session timestamp found.'
+                fi
+                ;;
+        esac
     fi
+    if [[ $provenance == estimated ]]; then
+        tooltip=${tooltip%$'\nRun mwinit to authenticate.'}
+        printf -v tooltip 'Estimated from the last remote report (%s)\n%s' "$(format_expiry "$checked_at")" "$tooltip"
+    elif [[ ${2-} == remote && $status != unknown && $checked_at =~ ^[1-9][0-9]*$ ]]; then
+        printf -v tooltip '%s\nLast remote report: %s' "$tooltip" "$(format_expiry "$checked_at")"
+    fi
+    printf -v icon "<span color='%s'>%s</span>" "$color" "$glyph"
+}
+
+describe_status "$("$status_command" 2>/dev/null)"
+label_file=${XDG_CONFIG_HOME:-$HOME/.config}/midway-status/remote-label
+if [[ -r $label_file ]] && IFS= read -r remote_label < "$label_file" && [[ $remote_label =~ ^[[:alnum:]._-]+$ ]]; then
+    local_icon=$icon
+    local_state=$panel_state
+    local_tooltip=$tooltip
+    remote_command=${MIDWAY_REMOTE_STATUS_COMMAND:-$HOME/.dotfiles/xwindow/bin/midway-remote-status}
+    describe_status "$("$remote_command" 2>/dev/null)" remote
+    if [[ $local_icon == "$icon" && $local_state == "$panel_state" ]]; then
+        printf '<txt>%s MW</txt>\n' "$icon"
+    else
+        printf '<txt>%s Local  %s %s</txt>\n' "$local_icon" "$icon" "$remote_label"
+    fi
+    printf '<tool>Workstation (M)\n%s\n\n%s (W)\n%s</tool>\n' "$local_tooltip" "$remote_label" "$tooltip"
+else
+    printf '<txt>%s MW</txt>\n<tool>%s</tool>\n' "$icon" "$tooltip"
 fi

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -u
+export LC_ALL=C
+
+status_file=${MIDWAY_REMOTE_STATUS_FILE:-${XDG_RUNTIME_DIR:-/tmp}/midway-remote-status-${UID}.tsv}
+
+unknown_record() {
+    printf 'unknown\t0\t0\t%s\t0\n' "$1"
+}
+
+validate_record() {
+    local source=$1 record code tab=$'\t'
+    local epoch='(0|[1-9][0-9]{0,17})'
+    local schema="^([a-z]+)$tab$epoch$tab$epoch$tab([a-z-]+)$tab$epoch$"
+
+    # Bash variables cannot contain a NUL byte. A complete checker record uses fewer than 256 bytes.
+    if IFS= read -r -d '' -n 256 record; then
+        return 65
+    fi
+    record=${record%$'\n'}
+    [[ $record =~ $schema ]] || return 65
+    case ${BASH_REMATCH[1]}/${BASH_REMATCH[4]} in
+        valid/server|valid/cache) code=0 ;;
+        expired/local|missing/local|invalid/server|invalid/cache|\
+        invalid/aea-cookie|invalid/aea-missing|invalid/aea-posture) code=1 ;;
+        unknown/network|unknown/response|unknown/cookie-read|unknown/cache) code=2 ;;
+        unknown/ssh|unknown/workstation-session|unknown/stale)
+            [[ $source == cache ]] || return 65
+            code=2 ;;
+        *) return 65 ;;
+    esac
+    printf '%s\n' "$record" || return 74
+    return "$code"
+}
+
+checked_record() {
+    "$@" 2>/dev/null | validate_record checker
+    local codes=("${PIPESTATUS[@]}")
+    (( codes[1] <= 2 && codes[0] == codes[1] ))
+}
+
+read_cache() {
+    local modified now code
+    # Atomic replacement can change the path between the time check and the read.
+    if [[ -f $status_file && ! -L $status_file ]] &&
+        { exec 3< "$status_file"; } 2>/dev/null &&
+        [[ -O /dev/fd/3 ]] &&
+        modified=$(stat -Lc %Y /dev/fd/3) && now=$(date +%s) &&
+        (( modified <= now && now - modified <= 150 )); then
+        validate_record cache <&3
+        code=$?
+        (( code <= 2 )) && return "$code"
+    fi
+    unknown_record stale
+    return 2
+}
+
+if (( $# == 0 )); then
+    read_cache
+    exit $?
+fi
+if [[ $# != 2 || $1 != --poll || -z $2 ]]; then
+    printf 'Usage: midway-remote-status [--poll SSH_ALIAS]\n' >&2
+    exit 64
+fi
+
+local_checker=${MIDWAY_STATUS_COMMAND:-${HOME:-}/.dotfiles/bin/midway-status}
+if local_record=$(checked_record "$local_checker" --session-only) && [[ $local_record == valid$'\t'* ]]; then
+    # The remote shell expands HOME on the host that owns the credentials.
+    # shellcheck disable=SC2016
+    record=$(checked_record timeout --kill-after=2s 20s \
+        ssh -nT -o BatchMode=yes -o ConnectTimeout=5 -o ClearAllForwardings=yes \
+        -- "$2" 'exec "$HOME/.dotfiles/bin/midway-status"') || record=$(unknown_record ssh)
+else
+    record=$(unknown_record workstation-session)
+fi
+
+umask 077
+mkdir -p -- "$(dirname -- "$status_file")" || exit 1
+temp_file=$(mktemp -- "${status_file}.tmp.XXXXXXXX") || exit 1
+trap 'rm -f -- "$temp_file"' EXIT
+printf '%s\n' "$record" > "$temp_file" && mv -fT -- "$temp_file" "$status_file"
