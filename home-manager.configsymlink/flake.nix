@@ -42,6 +42,7 @@
       hostsDir = privateRoot + "/hosts";
       mkHost = { gnome ? false, extraModules ? [] }: home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
+        extraSpecialArgs.gnomeSession = gnome;
         modules = extraModules
           ++ [ ./home.nix ./disk-cleanup.nix ./network-rclone-mount.nix ./neovide.nix ./nvim.nix ./picom.nix ./schedule.nix ./xdg.nix ./xmonad.nix ./zmx.nix
                { targets.genericLinux.nixGL.packages = nixgl.packages; } ]

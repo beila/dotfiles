@@ -1,4 +1,4 @@
-{ lib, pkgs, ... }:
+{ lib, pkgs, gnomeSession, ... }:
 
 let
   xsecurelockPatchedSource = pkgs.applyPatches {
@@ -64,18 +64,23 @@ in
   };
 
   home.activation.xsecurelockHostPam = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    PATH=/usr/bin:/bin:${
-      lib.makeBinPath [
-        pkgs.bash
-        pkgs.coreutils
-        pkgs.gawk
-      ]
-    } \
-      $HOME/.dotfiles/xwindow/bin/build-xsecurelock-authproto \
-      ${xsecurelockPatchedSource} \
-      ${pkgs.linux-pam}/include \
-      $HOME/.local/libexec/xsecurelock/authproto_pam-host
-    ln -sfn ${xsecurelockWithMpv} $HOME/.local/libexec/xsecurelock/package
+    helper="$HOME/.local/libexec/xsecurelock/authproto_pam-host"
+    if ${lib.boolToString gnomeSession} || [[ -e /etc/pam.d/gnome-screensaver || -e "$helper" ]]; then
+      PATH=/usr/bin:/bin:${
+        lib.makeBinPath [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.gawk
+        ]
+      } \
+        "$HOME/.dotfiles/xwindow/bin/build-xsecurelock-authproto" \
+        ${xsecurelockPatchedSource} \
+        ${pkgs.linux-pam}/include \
+        "$helper"
+      ln -sfn ${xsecurelockWithMpv} "$HOME/.local/libexec/xsecurelock/package"
+    else
+      echo "XSecureLock host PAM helper is unconfigured on this host."
+    fi
   '';
 
   # Register xfconfd with dbus/systemd so xfce4-panel can persist config.

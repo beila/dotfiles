@@ -103,7 +103,9 @@ The build has an LDAP username
 fallback because Nix glibc cannot resolve the host account. The launcher gets
 the username from the host `/usr/bin/id`. The `xsecurelockHostPam` activation
 builds only `authproto_pam` with `/usr/bin/gcc` and host `libpam.so.0`, so it can
-load the host SSSD modules. `screen-locker.service` starts with the graphical
+load the host SSSD modules. GNOME hosts require this helper. Other hosts install
+it when the GNOME screensaver PAM service exists and recheck it on every activation
+if the helper was previously installed. `screen-locker.service` starts with the graphical
 session and restarts the idle-lock daemon after an exit. It supplies explicit
 Nix tool paths and retains the 15-minute idle timeout. XMonad starts this
 service instead of creating an unsupervised daemon. The activation also sets
