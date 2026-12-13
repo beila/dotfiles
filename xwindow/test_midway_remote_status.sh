@@ -9,7 +9,7 @@ export TMP
 export XDG_RUNTIME_DIR="$TMP/runtime" MIDWAY_STATUS_COMMAND="$TMP/local-checker"
 export XDG_CONFIG_HOME="$TMP/config"
 export LOCAL_CODE=0 SSH_CODE=0
-unset MIDWAY_REMOTE_STATUS_FILE
+unset MIDWAY_REMOTE_STATUS_FILE DISPLAY WAYLAND_DISPLAY
 cache=$XDG_RUNTIME_DIR/midway-remote-status-${UID}.tsv
 mkdir "$TMP/bin"
 REAL_TIMEOUT=$(command -v timeout)
@@ -128,6 +128,23 @@ SSH_CODE=255 tick 11200
 tick 11499
 expect_read 11499 valid 100000 10600 server 65000 estimated
 expect_calls 3 3
+
+# A login can change the session before the next scheduled SSH check.
+start_case explicit_refresh
+remote 0 valid 18000 1000 server 9000
+tick 1000
+remote 0 valid 80000 1005 server 60000
+tick 1005
+expect_read 1005 valid 18000 1000 server 9000 observed
+MIDWAY_NOW=1005 "$HELPER" --refresh c
+expect_read 1005 valid 80000 1005 server 60000 observed
+# shellcheck disable=SC2016
+rg -Fxq 'exec "$HOME/.dotfiles/bin/midway-status" --refresh' "$TMP/ssh-args"
+tick 1065
+expect_calls 2 2
+LOCAL_CODE=1 MIDWAY_NOW=1066 "$HELPER" --refresh c
+expect_read 1066 valid 80000 1005 server 60000 estimated
+expect_calls 3 2
 
 # The temporary interval applies to deletion and renewal on the remote host.
 start_case fast_poll
