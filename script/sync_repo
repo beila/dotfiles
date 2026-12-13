@@ -116,6 +116,7 @@ _rel_home=${LOCK_PATH#$HOME/}
 _rel_home=${_rel_home#dev/}
 _rel_home=${_rel_home#brazil-repos/}
 LOG_CONTEXT=$(printf '%s' "$_rel_home" | tr / -)
+SYNC_PACK_SIZE_DEDUP_WINDOW=${SYNC_PACK_SIZE_DEDUP_WINDOW:-${LOG_NOTIFY_DEDUP_WINDOW:-86400}}
 # shellcheck source=/dev/null
 source "$DOTFILES_ROOT/script/logger/log.sh"
 
@@ -133,6 +134,15 @@ _summarize_stderr() {
         | head -4 \
         | tr '\n' '|' \
         | sed -E 's/\|$//; s/\|/ | /g'
+}
+
+log_git_error() {
+    local err=$1 destination=$2 message=$3
+    if [[ -n $destination ]] && rg -qF 'pack exceeds maximum allowed size' "$err"; then
+        local LOG_NOTIFY_KEY="pack-size-limit $MACHINE_NAME $destination"
+        local LOG_NOTIFY_DEDUP_WINDOW=$SYNC_PACK_SIZE_DEDUP_WINDOW
+    fi
+    log ERROR "$message"
 }
 
 rebase_with_diagnostics() {
@@ -193,7 +203,7 @@ classify_cmd() {
             log WARN "NETWORK-ERR $tag: $(_summarize_stderr "$err")"
         else
             _LAST_CLASSIFICATION=OTHER-ERR
-            log ERROR "OTHER-ERR $tag (rc=$rc): $(_summarize_stderr "$err")"
+            log_git_error "$err" "${push_destination:-}" "OTHER-ERR $tag (rc=$rc): $(_summarize_stderr "$err")"
         fi
         # Fold the full stderr into the structured log at DEBUG so the file the
         # notification links to actually contains the diagnosis. The summary
@@ -213,6 +223,13 @@ classify_cmd() {
     fi
     rm -f "$err"
     return $rc
+}
+
+push_commit() {
+    # The error logger uses the destination to group pack rejections across refs.
+    local tag=$1 push_destination=$2 refspec=$3
+    transfer_cmd "push $tag" env GIT_ALTERNATE_OBJECT_DIRECTORIES="$GIT_DIR/objects" \
+        "$GIT" --git-dir="$PUSH_GIT_DIR" push "$push_destination" "$refspec"
 }
 
 # A server can store the ref before the client reports failure.
@@ -267,7 +284,7 @@ try_atomic_force_replace() {
         rm -f "$err"
         return 2
     else
-        log ERROR "OTHER-ERR force-push $tag (rc=$rc): $summary"
+        log_git_error "$err" "$url" "OTHER-ERR force-push $tag (rc=$rc): $summary"
     fi
     cat "$err" >&2
     rm -f "$err"
@@ -294,8 +311,7 @@ push_force_replace() {
     del_class=$_LAST_CLASSIFICATION
     case "$del_class" in
         OK)
-            if transfer_cmd "push $tag" env GIT_ALTERNATE_OBJECT_DIRECTORIES="$GIT_DIR/objects" \
-                "$GIT" --git-dir="$PUSH_GIT_DIR" push "$url" "${commit}:${branch}"; then
+            if push_commit "$tag" "$url" "${commit}:${branch}"; then
                 fallback_rc=0
             fi
             ;;
@@ -646,9 +662,7 @@ push_snapshot_ref() {
     fi
 
     if [ -z "$remote_commit" ]; then
-        transfer_cmd "push $tag" env GIT_ALTERNATE_OBJECT_DIRECTORIES="$GIT_DIR/objects" \
-            "$GIT" --git-dir="$PUSH_GIT_DIR" push \
-            "$SNAPSHOT_URL" "${commit}:${branch}" || return 1
+        push_commit "$tag" "$SNAPSHOT_URL" "${commit}:${branch}" || return 1
     else
         push_force_replace "$tag" "$SNAPSHOT_URL" "$commit" "$branch" "$remote_commit" || return 1
     fi
@@ -812,9 +826,7 @@ queue_bookmark_push() {
 
 push_prepared_bookmark() {
     [ -n "$BOOKMARK_PUSH_OID" ] || return 0
-    if transfer_cmd "push ${SYNC_BM} (${BOOKMARK_PUSH_KIND})" \
-        env GIT_ALTERNATE_OBJECT_DIRECTORIES="$GIT_DIR/objects" \
-        "$GIT" --git-dir="$PUSH_GIT_DIR" push "$REMOTE_PUSH_URL" \
+    if push_commit "${SYNC_BM} (${BOOKMARK_PUSH_KIND})" "$REMOTE_PUSH_URL" \
         "${BOOKMARK_PUSH_OID}:refs/heads/${SYNC_BM}"; then
         BOOKMARK_PUSH_SUCCEEDED=1
     fi
@@ -1333,9 +1345,7 @@ push_listed_bookmarks() {
             fi
             push_force_replace "$tag" "${LB_PUSH_URL[$i]}" "${LB_PUSH_OID[$i]}" \
                 "$ref" "${LB_PUSH_EXPECTED[$i]}" && LB_PUSH_OK[$i]=1
-        elif transfer_cmd "push $tag" \
-            env GIT_ALTERNATE_OBJECT_DIRECTORIES="$GIT_DIR/objects" \
-            "$GIT" --git-dir="$PUSH_GIT_DIR" push "${LB_PUSH_URL[$i]}" \
+        elif push_commit "$tag" "${LB_PUSH_URL[$i]}" \
             "${LB_PUSH_OID[$i]}:refs/heads/${LB_NAME[$i]}"; then
             LB_PUSH_OK[$i]=1
         fi

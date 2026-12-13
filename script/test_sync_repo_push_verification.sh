@@ -138,4 +138,57 @@ for mode in normal acknowledged-error rejected verify-failed verify-timeout race
     check "$mode: only a policy rejection uses the delete fallback" "$expected_deletes" "${deletes:-0}"
 done
 
+checkout="$test_root/normal"
+remote="$test_root/normal.git"
+export LOG_ROOT="$test_root/logs/pack-limit"
+export LOG_NOTIFY_DEDUP_DIR="$LOG_ROOT/.notify-dedup"
+export LOG_NOTIFY_MODE=always LOG_NOTIFY_WAIT=1 NOTIFY_BACKEND=mock
+export LOG_NOTIFY_CMD="$dotfiles_root/bin/notify-webhook"
+export NOTIFY_MOCK_FILE="$test_root/pack-limit.notifications"
+export GIT_EXECUTABLE="$PUSH_TEST_REAL_GIT"
+unset LOG_NOTIFY_DEDUP_WINDOW SYNC_PACK_SIZE_DEDUP_WINDOW
+
+sync_pack_test() {
+    bash "$dotfiles_root/script/sync_repo" "$checkout" >"$test_root/pack-limit.out" 2>&1
+}
+pack_alert_count() {
+    rg -cF 'pack exceeds maximum allowed size' "$NOTIFY_MOCK_FILE" || echo 0
+}
+
+"$PUSH_TEST_REAL_GIT" -C "$remote" config receive.maxInputSize 1
+printf 'first large revision\n' >>"$checkout/file"
+jj -R "$checkout" commit -m 'first large revision' >/dev/null 2>&1
+jj -R "$checkout" bookmark create main -r @- >/dev/null 2>&1
+sync_pack_test
+check "pack limit: a new ref and an existing ref share one alert" 1 "$(pack_alert_count)"
+for push in 'push testhost/main' 'force-push testhost/default'; do
+    check "pack limit: log retains $push" 1 \
+        "$(rg --no-filename "\\[ERROR\\].*OTHER-ERR $push .*pack exceeds maximum allowed size" "$LOG_ROOT" | wc -l)"
+done
+
+touch -d '7 hours ago' "$LOG_NOTIFY_DEDUP_DIR"/*
+printf 'second large revision\n' >>"$checkout/file"
+jj -R "$checkout" commit -m 'second large revision' >/dev/null 2>&1
+jj -R "$checkout" bookmark set main -r @- >/dev/null 2>&1
+sync_pack_test
+check "pack limit: a new revision seven hours later shares the first alert" 1 "$(pack_alert_count)"
+
+touch -d '25 hours ago' "$LOG_NOTIFY_DEDUP_DIR"/*
+sync_pack_test
+check "pack limit: the daily reminder fires once" 2 "$(pack_alert_count)"
+
+other_remote="$test_root/other-pack-limit.git"
+"$PUSH_TEST_REAL_GIT" init --bare -q "$other_remote"
+"$PUSH_TEST_REAL_GIT" -C "$other_remote" config receive.maxInputSize 1
+jj -R "$checkout" config set --repo sync.snapshot-url "$other_remote"
+sync_pack_test
+check "pack limit: another destination sends its own alert" 3 "$(pack_alert_count)"
+
+"$PUSH_TEST_REAL_GIT" -C "$other_remote" config --unset receive.maxInputSize
+printf '#!/bin/sh\necho "bookmark update denied" >&2\nexit 1\n' >"$other_remote/hooks/pre-receive"
+chmod +x "$other_remote/hooks/pre-receive"
+sync_pack_test
+check "pack limit: an unrelated rejection still alerts for the affected ref" 1 \
+    "$(rg -c 'OTHER-ERR push testhost/main .*bookmark update denied' "$NOTIFY_MOCK_FILE")"
+
 [ "$fail" -eq 0 ]

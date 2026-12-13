@@ -154,7 +154,14 @@ require no extra query. This handles the 2026-11-10 IgnitionX `taygeta/build`
 response that reported a forced update and then exited 1 despite storing it.
 `bash script/test_sync_repo_push_verification.sh` covers verified updates,
 rejections, concurrent changes, failed and timed-out queries, exact ref
-matching, and the existing policy-rejection fallback.
+matching, the policy-rejection fallback, and pack-size notifications.
+
+When a push reports `pack exceeds maximum allowed size`, `sync_repo` logs
+an ERROR for each affected ref. It sends one notification per host, local
+repository, and destination URL during the next 24 hours, even when the ref
+or commit changes. Set `SYNC_PACK_SIZE_DEDUP_WINDOW` to change the interval
+in seconds. An explicit `LOG_NOTIFY_DEDUP_WINDOW` supplies the default for
+that setting. A zero interval sends every notification.
 
 **Event logging** via `script/logger/log.sh`: `FETCH-OK`, `PUSH-OK`, `FAST-FORWARD`, `REWRITTEN`, `SKIP`, `SKIP-PUSH` (fetch-failed), `NO-SYNC-CONFIG`, `START` at INFO; `NETWORK-ERR`, `TIMEOUT`, `BENIGN-DEL`, `TRACKING-REF-RACE`, `SKIP-PUSH` (delete-failed) at WARN/DEBUG (transient, not notified); `OTHER-ERR`, `REBASE-CONFLICT`, `BAD-CONFIG`, `REFUSED-SNAPSHOT` (working-copy file >`snapshot.max-new-file-size`, silently bypasses sync — message lists the offending paths; the condition persists, so its notification dedup window is `$SYNC_REFUSED_SNAPSHOT_DEDUP_WINDOW`, default 1 day, instead of the 6-hour default; prefer raising a scoped `snapshot.max-new-file-size` in jj user config, because the `jj config set --repo` that jj's hint suggests shadows it), `REPO-LOAD-FAIL`, `LOW-DISK`, `SKIP-PUSH` (commit to push has a conflict), `REMOTE-IMPORT-FAIL`, `REMOTE-LIST-FAIL` at ERROR (notified); `SNAPSHOT-REF-CLEANUP` at INFO; `REBASE-PROBE-FAIL`, `REBASE-FAIL` at CRITICAL (notified). `classify_cmd` routes failures to `NETWORK-ERR` / `OTHER-ERR` / `BENIGN-DEL` based on stderr patterns. The `NETWORK-ERR` pattern includes gitfarm's transient markers — `Another user is currently pushing` (repo locked by concurrent receive-pack) and `fine to retry your request` (gitfarm's internal-error banner ends with "In most cases, it's fine to retry your request."); GitHub server failures (`Internal Server Error`, `Bad Gateway`, `Service Unavailable`, `Gateway Timeout`, printed with a request ID) are also transient. Permanent gitfarm rejections (no-description, GuardRails) use different wording and stay `OTHER-ERR`. `TRANSIENT_ERR_RE` holds the one pattern that `classify_cmd` and `try_atomic_force_replace` share. **Stderr capture for failed calls**: `_summarize_stderr` strips `remote: ` prefixes and blank lines, then joins the first 4 informative lines with `|` for the WARN/ERROR summary line. The full stderr is also folded into the structured log file at DEBUG (`STDERR-BEGIN`/`STDERR-END` envelope).
 
