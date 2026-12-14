@@ -120,7 +120,8 @@ augroup myautocommands
     autocmd VimResized * let t=tabpagenr() | tabdo wincmd = | exe 'tabn' t
 augroup END
 
-if has("gui_running")
+if has('nvim') && !v:vim_did_enter && argc(-1) == 0
+      \ && !empty(nvim_list_uis()) && (has('gui_running') || has('ttyin'))
     silent! lua require('session-focus').restore()
 
     augroup remember_session

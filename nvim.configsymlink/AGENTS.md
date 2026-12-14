@@ -82,7 +82,7 @@ also covers Gradle processes launched directly from the flake shell.
 - `vimrcs/lsp.lua` — keymaps incl. `<leader>e` floating diagnostic.
 - `vimrcs/nvim-dap.lua` — codelldb + shared DAP keymaps.
 - `vimrcs/nvim-lint.lua` — linter-by-filetype config.
-- `lua/session-focus.lua` — GUI `VimLeavePre` writes `~/.session.vim` plus the active tab and window indices in `~/.session-focus.json`, before shutdown can change the selected split. Startup restores the session, then reapplies focus after `VimEnter` so later startup handlers cannot override it. The final tab and window switch suppresses autocommands because unrelated `BufEnter` errors must not abort focus restoration. A missing or invalid focus file retains the standard session behavior. Regression coverage: `test_session_focus.lua`.
+- Terminal and GUI Neovim share `~/.session.vim` and `~/.session-focus.json`. Launching without file arguments restores the tabs and splits. On `VimLeavePre`, `lua/session-focus.lua` saves the layout and the active tab and window before shutdown can change the selection. Launches with file arguments, piped terminal input, or a headless editor leave the saved session alone. After `VimEnter`, the module reapplies focus with autocommands suppressed so a `BufEnter` error cannot interrupt the switch. A missing or invalid focus file retains the standard session behavior. The regression tests are `test_session_focus.lua` and `test_session_startup.sh`.
 
 ## Plugin-specific
 
