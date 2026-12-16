@@ -120,7 +120,19 @@ The same repair published the reorganized `build` bookmark after checking its
 previous changes in `bitt`'s rewrite history. Both local and remote tips were saved
 under `electra/sync-recovery-20261106/` before either shared bookmark changed.
 
-**With no key set** the repo still gets the local half of the work: health gate, `jj workspace update-stale`, refused-snapshot check, `snapshot_at_to_push_rev` (`jj new` + `commit-msg` describe) and `step_describe_local_chain`, then `NO-SYNC-CONFIG` at INFO and exit 0. Committing WIP under a real description is useful without any remote, so the config gate sits _after_ those steps rather than before them. Everything past the gate serves a push and stays gated. The `home-template capture` step runs before the gate (it must precede the first snapshot) but checks the same two keys, because it untracks files and edits `.gitignore` — not something to inflict on repos that aren't being pushed. Since `sync_all` feeds every jj repo under `$HOME` to `sync_repo`, this means the timer now finalizes and describes work in _all_ of them, one `bin/commit-msg` (LLM) call per dirty repo per run.
+Under the local-state lock, `jj log -r @` takes the required working-copy snapshot and reads its change ID and parents together.
+Its size-limit warnings produce `REFUSED-SNAPSHOT` for the skipped files.
+If this command, `jj new`, `commit-msg`, or the required `jj describe` fails, the script logs `SNAPSHOT-FAIL` at ERROR and exits 1 before remote discovery or transfer.
+An interrupted `jj describe` can leave two versions of the saved change. A workspace backup selects the version at the working-copy parent.
+If the parent has moved, the saved change must identify one commit before transfer can start.
+Both bookmark modes use `jj --ignore-working-copy git remote list` to read the configured remote names.
+A missing remote produces an INFO skip. A failed list or URL lookup produces `REMOTE-LIST-FAIL`.
+Run `bash script/test_sync_repo_snapshot.sh` for the locked-index and discovery cases.
+
+**With no push target configured**, the health check and `jj workspace update-stale` still precede the required snapshot.
+`snapshot_at_to_push_rev` finalizes WIP and `step_describe_local_chain` handles older descriptions before `NO-SYNC-CONFIG` at INFO and exit 0.
+The timer can therefore invoke `bin/commit-msg` in dirty local-only repos found by `sync_all` under `$HOME`.
+`home-template capture` can untrack files and edit `.gitignore`, so only repos with a configured push target run it.
 
 **Snapshot-first ordering**: `prepare_snapshot_refs` captures the workspace and local-bookmark commit IDs under the local lock; `push_prepared_snapshots` pushes them after releasing it and always before fetched refs are imported or reconciliation starts. Thus the captured `@-` lands before any rebase / merge probe / bookmark advance can disturb it. On `REBASE-CONFLICT`, `handle_diverged` sets `SYNC_CONFLICT=1` and `step_rebase_local_chain` skips its own rebase — otherwise the working copy would silently re-acquire conflict markers and `@-` would diverge from the snapshot.
 

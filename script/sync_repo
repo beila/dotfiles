@@ -494,20 +494,44 @@ run_home_template() {
 #   PUSH_REV, GIT_DIR, WORKSPACE_NAME, SNAPSHOT_URL, SYNC_BM, SYNC_REMOTE,
 #   MACHINE_NAME, DOTFILES_ROOT, SYNC_REPO_CMD_TIMEOUT.
 
+run_snapshot_jj() {
+    local err rc line
+    err=$(mktemp "/tmp/sync_repo_err.XXXXXX") || {
+        log ERROR "SNAPSHOT-FAIL jj $1: cannot create a diagnostic file"
+        return 1
+    }
+    jj "$@" 2>"$err"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log ERROR "SNAPSHOT-FAIL jj $1 (rc=$rc): $(_summarize_stderr "$err")"
+        while IFS= read -r line; do
+            log DEBUG "  $line"
+        done <"$err"
+        cat "$err" >&2
+    elif [ "$1" = log ]; then
+        report_refused_snapshots "$err"
+    else
+        cat "$err" >&2
+    fi
+    rm -f "$err"
+    return "$rc"
+}
+
 # Pick a stable single-rev change_id even when @ is an empty merge. One jj
 # call to snapshot @ avoids races with concurrent jj.
 snapshot_at_to_push_rev() {
     local at_info change_id is_empty is_merge has_desc parent_change_id msg
-    at_info=$(jj log -r @ --no-graph -T 'change_id ++ "|" ++ if(empty, "1", "0") ++ "|" ++ if(parents.len() > 1, "1", "0") ++ "|" ++ if(description, "1", "0") ++ "|" ++ parents.map(|p| p.change_id()).join(",")' 2>/dev/null)
+    at_info=$(run_snapshot_jj log -r @ --no-graph -T 'change_id ++ "|" ++ if(empty, "1", "0") ++ "|" ++ if(parents.len() > 1, "1", "0") ++ "|" ++ if(description, "1", "0") ++ "|" ++ parents.map(|p| p.change_id()).join(",")') || return 1
     IFS='|' read -r change_id is_empty is_merge has_desc parent_change_id <<<"$at_info"
     if [ "$is_empty" = "0" ] || [ "$is_merge" = "1" ]; then
-        jj new
+        run_snapshot_jj new || return 1
         if [ "$is_empty" = "0" ] && [ "$has_desc" = "0" ]; then
             if ! msg=$(VERBOSE=1 run_without_lock "$DOTFILES_ROOT/bin/commit-msg" "$change_id"); then
+                log ERROR "SNAPSHOT-FAIL commit-msg $change_id"
                 echo "commit-msg failed" >&2
-                exit 1
+                return 1
             fi
-            jj describe "$change_id" -m "$msg"
+            run_snapshot_jj describe "$change_id" -m "$msg" || return 1
         fi
         PUSH_REV=$change_id
     else
@@ -598,18 +622,16 @@ resolve_workspace_name() {
 # The refusal stays until the user acts, so each run logs it again. Notify
 # again only after a longer window than the transient-error default.
 SYNC_REFUSED_SNAPSHOT_DEDUP_WINDOW=${SYNC_REFUSED_SNAPSHOT_DEDUP_WINDOW:-86400}
-check_refused_snapshots() {
-    local err
+report_refused_snapshots() {
     local LOG_NOTIFY_DEDUP_WINDOW=$SYNC_REFUSED_SNAPSHOT_DEDUP_WINDOW
-    err=$(jj status 2>&1 1>/dev/null)
-    if echo "$err" | grep -q "Refused to snapshot"; then
+    if grep -q "Refused to snapshot" "$1"; then
         local files
-        files=$(echo "$err" | awk '
+        files=$(awk '
             /Refused to snapshot/ { flag=1; next }
             flag && /^  / && /bytes\)/ {
                 sub(/^  /, ""); sub(/:.*$/, ""); print
             }
-        ' | tr '\n' ' ')
+        ' "$1" | tr '\n' ' ')
         log ERROR "REFUSED-SNAPSHOT not backed up: ${files}(raise snapshot.max-new-file-size or delete the file)"
     fi
 }
@@ -673,14 +695,16 @@ push_snapshot_ref() {
 # phase consumes only these immutable Git commit IDs and never calls jj.
 prepare_snapshot_refs() {
     [ -n "$SNAPSHOT_URL" ] || return 0
-    local current_commit bm ref
+    local current_commit change bm ref
     if [ -n "$WORKSPACE_NAME" ]; then
-        current_commit=$(jj log -r "$PUSH_REV" --no-graph -T 'commit_id' 2>/dev/null)
-        if [ -n "$current_commit" ]; then
-            SNAPSHOT_TAGS+=("${MACHINE_NAME}/${WORKSPACE_NAME}")
-            SNAPSHOT_COMMITS+=("$current_commit")
-            SNAPSHOT_BRANCHES+=("refs/heads/${MACHINE_NAME}/${WORKSPACE_NAME}")
-        fi
+        # An interrupted describe can leave two commits with the same change ID.
+        # Prefer the workspace parent. If the parent moved, require a unique commit for the saved change.
+        change="change_id($PUSH_REV)"
+        current_commit=$(run_snapshot_jj log --ignore-working-copy --no-graph -T commit_id \
+            -r "exactly(coalesce($change & @-, $change), 1)") || return 1
+        SNAPSHOT_TAGS+=("${MACHINE_NAME}/${WORKSPACE_NAME}")
+        SNAPSHOT_COMMITS+=("$current_commit")
+        SNAPSHOT_BRANCHES+=("refs/heads/${MACHINE_NAME}/${WORKSPACE_NAME}")
     fi
 
     # Local bookmarks are repo-scoped, so only the default workspace captures
@@ -732,7 +756,7 @@ BOOKMARK_PUSH_SUCCEEDED=0
 prepare_remote_transport() {
     [ -n "$SYNC_BM" ] || return 0
     local remotes
-    if ! remotes=$(jj git remote list 2>/dev/null); then
+    if ! remotes=$(jj --ignore-working-copy git remote list 2>/dev/null); then
         log ERROR "REMOTE-LIST-FAIL ${SYNC_BM}@${SYNC_REMOTE}: jj git remote list failed; skipping bookmark sync"
         return 0
     fi
@@ -1085,7 +1109,7 @@ parse_listed_bookmarks() {
 prepare_listed_transport() {
     [ ${#LB_NAME[@]} -gt 0 ] || return 0
     local remotes i b r
-    if ! remotes=$(jj git remote list 2>/dev/null); then
+    if ! remotes=$(jj --ignore-working-copy git remote list 2>/dev/null); then
         log ERROR "REMOTE-LIST-FAIL sync.bookmarks: jj git remote list failed; skipping listed bookmarks"
         return 0
     fi
@@ -1551,13 +1575,8 @@ if [ -n "$SYNC_BM" ] || [ -n "$SNAPSHOT_URL" ] || [ ${#LB_NAME[@]} -gt 0 ]; then
     fi
 fi
 
-# Surface files that jj refuses to snapshot (size limit). Those files
-# silently bypass the whole sync — flag them as ERROR so the user can
-# either delete or raise snapshot.max-new-file-size per repo.
 SYNC_PHASE=snapshot
-check_refused_snapshots
-
-snapshot_at_to_push_rev
+snapshot_at_to_push_rev || exit 1
 
 # No push target configured: finalize the work locally and stop. Committing
 # WIP and giving it a description is worth doing on its own — it's what makes
@@ -1574,7 +1593,7 @@ resolve_workspace_name
 
 step_describe_local_chain
 SYNC_PHASE=prepare-transports
-prepare_snapshot_refs
+prepare_snapshot_refs || exit 1
 prepare_repo_history
 prepare_remote_transport
 prepare_listed_transport
