@@ -21,6 +21,8 @@ if [[ -n ${ZMX_SESSION:-} ]]; then
   precmd_functions=(_zmx_follow_rename ${precmd_functions:#_zmx_follow_rename})
 
   _zmx_history_snapshot_on_exit() {
+    # Redirect the group so that Zsh also hides the option change.
+    { setopt localoptions noxtrace; } 2>/dev/null
     local helper="${DOTFILES_ROOT:-$HOME/.dotfiles}/bin/zmx-history"
     [[ -x "$helper" ]] || return 0
     _zmx_follow_rename

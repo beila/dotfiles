@@ -185,8 +185,15 @@ mkdir -p "$HOOK_CWD"
 (
     cd "$HOOK_CWD" || exit
     ZMX_SESSION=alpha DOTFILES_ROOT="$(cd "$(dirname "$UNDER_TEST")/.." && pwd)" \
-        zsh -f -c "source '$ZSH_HOOK'"
+        zsh -f -c "source '$ZSH_HOOK'
+            later_hook() { : after-snapshot; }
+            zshexit_functions+=(later_hook)
+            PS4='+%N> '
+            set -x
+            : foreground" 2>"$TMP/exit.trace"
 )
+check "zsh traces the foreground command and the later exit hook only" \
+    $'+zsh> : foreground\n+later_hook> : after-snapshot' "$(cat "$TMP/exit.trace")"
 check "zsh normal exit captures final output" \
     "normal exit final" "$("$UNDER_TEST" show alpha)"
 check "zsh normal exit captures final cwd" "$HOOK_CWD" "$("$UNDER_TEST" cwd alpha)"
