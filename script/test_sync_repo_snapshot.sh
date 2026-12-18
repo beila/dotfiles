@@ -53,9 +53,20 @@ fi
 if [[ $1 = new && ${SNAPSHOT_TEST_LOCK_NEW:-0} = 1 ]]; then
     touch .git/index.lock
 fi
+if [[ $1 = new && ${SNAPSHOT_TEST_EDIT_NEW:-0} = 1 ]]; then
+    printf 'concurrent edit\n' >working-file
+fi
+if [[ $1 = new && ${SNAPSHOT_TEST_MOVE_NEW:-0} = 1 ]]; then
+    "$SNAPSHOT_TEST_JJ" new sibling -m 'other work' || exit 1
+fi
 exec "$SNAPSHOT_TEST_JJ" "$@"
 STUB
-chmod +x "$test_root/bin/jj" "$test_root/bin/hostnamectl"
+for tool in claude kiro-cli ollama; do
+    ln -s /bin/false "$test_root/bin/$tool"
+done
+# Select the file list fallback without starting or contacting a model server.
+printf '#!/bin/sh\ncase "$*" in */api/tags) exit 0;; esac\nexit 1\n' >"$test_root/bin/curl"
+chmod +x "$test_root/bin/jj" "$test_root/bin/hostnamectl" "$test_root/bin/curl"
 export PATH="$test_root/bin:$PATH"
 
 blocked() {
@@ -108,6 +119,40 @@ parent=$(jj log --no-graph -r @- -T commit_id)
 sync_run divergent-parent
 [[ $(git --git-dir="$remote" rev-parse testhost/default) = "$parent" ]] || fail 'skipped divergent parent'
 
+# Describing the ancestor rewrites the snapshot again before the push.
+printf 'ancestor\n' >ancestor-file
+jj new
+printf 'sibling\n' >sibling-file
+sibling=$(jj log --no-graph -r @ -T commit_id)
+mv sibling-file snapshot-file
+jj bookmark create sibling -r "$sibling"
+jj rebase -r sibling -d @--
+sibling=$(jj log --no-graph -r sibling -T commit_id)
+[[ $(jj log --no-graph -r @ -T 'divergent && !empty && !description') = true ]] || fail 'expected divergent WIP'
+[[ $(jj log --no-graph -r sibling -T 'divergent && !empty && !description') = true ]] || fail 'expected undescribed sibling'
+snapshot=$(jj log --no-graph -r @ -T commit_id)
+
+sync_run divergent-wip || { cat "$test_root/divergent-wip.out" >&2; fail 'divergent WIP sync failed'; }
+tip=$(jj log --no-graph -r @- -T commit_id)
+[[ $(git rev-parse "$tip^{tree}") = "$(git rev-parse "$snapshot^{tree}")" ]] || fail 'wrong snapshot tree'
+[[ $(jj log --no-graph -r @- -T 'description.first_line()') = 'Change snapshot-file' ]] || fail 'described the wrong diff'
+[[ $(jj log --no-graph -r @-- -T 'description.first_line()') = 'Change ancestor-file' ]] || fail 'missing ancestor rewrite'
+[[ $(git --git-dir="$remote" rev-parse testhost/default) = "$tip" ]] || fail 'wrong workspace snapshot after rewrite'
+[[ $(git --git-dir="$remote" rev-parse main) = "$tip" ]] || fail 'wrong main after rewrite'
+[[ $(jj log --no-graph -r sibling -T commit_id) = "$sibling" ]] || fail 'changed local sibling'
+[[ $(git --git-dir="$remote" rev-parse testhost/sibling) = "$sibling" ]] || fail 'wrong sibling backup'
+
+printf 'pending edit\n' >pending-file
+pending=$(jj log --no-graph -r @ -T change_id)
+SNAPSHOT_TEST_EDIT_NEW=1 sync_run concurrent-edit || { cat "$test_root/concurrent-edit.out" >&2; fail 'concurrent edit sync failed'; }
+[[ $(jj log --no-graph -r @- -T change_id) = "$pending" ]] || fail 'snapshotted a different change'
+[[ $(jj log --no-graph -r @- -T 'description.first_line()') = 'Change pending-file,working-file' ]] || fail 'described the stale diff'
+[[ $(jj file show -r @- working-file) = 'concurrent edit' ]] || fail 'lost the concurrent edit locally'
+tip=$(jj log --no-graph -r @- -T commit_id)
+[[ $(git --git-dir="$remote" rev-parse testhost/default) = "$tip" ]] || fail 'wrong snapshot for concurrent edit'
+[[ $(git --git-dir="$remote" show testhost/default:working-file) = 'concurrent edit' ]] || fail 'lost the concurrent edit on the remote'
+[[ $(git --git-dir="$remote" rev-parse main) = "$tip" ]] || fail 'wrong main for concurrent edit'
+
 SNAPSHOT_TEST_FAIL_LIST=1 sync_run list-error
 expect_log list-error '\[ERROR\].*REMOTE-LIST-FAIL main@origin: jj git remote list failed'
 expect_log list-error '\[ERROR\].*REMOTE-LIST-FAIL sync.bookmarks: jj git remote list failed'
@@ -129,4 +174,14 @@ expect_log missing "\[INFO\].*SKIP topic@origin: remote 'origin' not configured"
 if rg -q 'REMOTE-LIST-FAIL' "$test_root/logs/missing"; then
     fail 'missing remote reported as a lookup failure'
 fi
-echo 'PASS: blocked snapshots, recovery, and both remote discovery paths'
+printf 'pending elsewhere\n' >pending-file
+before_move=$(jj log --no-graph -r @ -T commit_id)
+refs >"$test_root/before-move"
+rc=0
+SNAPSHOT_TEST_MOVE_NEW=1 sync_run moved-workspace || rc=$?
+[[ $rc = 1 ]] || fail "moved workspace exited $rc"
+expect_log moved-workspace '\[ERROR\].*SNAPSHOT-FAIL jj new'
+[[ $(jj log --no-graph -r @ -T 'description.first_line()') = 'other work' ]] || fail 'moved the new working copy'
+[[ $(jj file show -r "$before_move" pending-file) = 'pending elsewhere' ]] || fail 'lost pending work'
+diff -u "$test_root/before-move" <(refs)
+echo 'PASS: snapshot failures, divergent snapshots, concurrent edits, and remote discovery'

@@ -517,21 +517,22 @@ run_snapshot_jj() {
     return "$rc"
 }
 
-# Pick a stable single-rev change_id even when @ is an empty merge. One jj
-# call to snapshot @ avoids races with concurrent jj.
+# Use the parent that jj new actually snapshots. Keep the change ID to follow later ancestor rewrites.
 snapshot_at_to_push_rev() {
-    local at_info change_id is_empty is_merge has_desc parent_change_id msg
-    at_info=$(run_snapshot_jj log -r @ --no-graph -T 'change_id ++ "|" ++ if(empty, "1", "0") ++ "|" ++ if(parents.len() > 1, "1", "0") ++ "|" ++ if(description, "1", "0") ++ "|" ++ parents.map(|p| p.change_id()).join(",")') || return 1
-    IFS='|' read -r change_id is_empty is_merge has_desc parent_change_id <<<"$at_info"
+    local at_info change_id is_empty is_merge parent_change_id commit_id msg
+    at_info=$(run_snapshot_jj log -r @ --no-graph -T 'change_id ++ "|" ++ if(empty, "1", "0") ++ "|" ++ if(parents.len() > 1, "1", "0") ++ "|" ++ parents.map(|p| p.change_id()).join(",")') || return 1
+    IFS='|' read -r change_id is_empty is_merge parent_change_id <<<"$at_info"
     if [ "$is_empty" = "0" ] || [ "$is_merge" = "1" ]; then
-        run_snapshot_jj new || return 1
-        if [ "$is_empty" = "0" ] && [ "$has_desc" = "0" ]; then
-            if ! msg=$(VERBOSE=1 run_without_lock "$DOTFILES_ROOT/bin/commit-msg" "$change_id"); then
-                log ERROR "SNAPSHOT-FAIL commit-msg $change_id"
+        run_snapshot_jj new "exactly(@ & change_id($change_id), 1)" || return 1
+        commit_id=$(run_snapshot_jj log --ignore-working-copy --no-graph \
+            -r "exactly(@- & change_id($change_id), 1)" -T 'if(!empty && !description, commit_id)') || return 1
+        if [ -n "$commit_id" ]; then
+            if ! msg=$(VERBOSE=1 run_without_lock "$DOTFILES_ROOT/bin/commit-msg" "commit_id($commit_id)"); then
+                log ERROR "SNAPSHOT-FAIL commit-msg $commit_id"
                 echo "commit-msg failed" >&2
                 return 1
             fi
-            run_snapshot_jj describe "$change_id" -m "$msg" || return 1
+            run_snapshot_jj describe "exactly(@- & commit_id($commit_id), 1)" -m "$msg" || return 1
         fi
         PUSH_REV=$change_id
     else
@@ -734,6 +735,7 @@ push_prepared_snapshots() {
 
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/lib/sync-repo-history.sh"
+source "$SCRIPT_DIR/lib/jj-detached-operation.sh"
 
 # --- Sync-bookmark sync -------------------------------------------------------
 # Network fetch/push uses raw Git while the local-state lock is released.
@@ -890,11 +892,34 @@ ancestry_class() {
     fi
 }
 
-# Restore the full view because a probe can expose abandoned ancestors.
-restore_merge_probe() {
-    if ! jj --ignore-working-copy op restore "$2" >/dev/null 2>&1; then
-        log CRITICAL "REBASE-PROBE-RESTORE-FAIL $1 operation=$2; skipping push"
+# Keep the merge and its hidden ancestors outside the live operation history.
+merge_probe_conflicts() {
+    local bookmark=$1 local_rev=$2 remote_rev=$3 resolver=$4 op files remaining
+    local template='conflicted_files.map(|f| f.path().display()).join(",")'
+    op=$(jj_detached_operation @ new "$local_rev" "$remote_rev" -m rebase-probe) || return 1
+    files=$(jj --at-op "$op" log -r @ --no-graph -T "$template") || return 1
+    if [[ -n "$files" && -x "$resolver" ]]; then
+        op=$("$resolver" --at-operation "$op" 2>/dev/null) || return 1
+        [[ -n "$op" ]] || return 1
+        remaining=$(jj --at-op "$op" log -r @ --no-graph -T "$template") || return 1
+        if [[ -z "$remaining" ]]; then
+            log INFO "RESOLVED-BY-ATTRS ${bookmark} files=${files} (cleared by .gitattributes drivers)"
+        fi
+        files=$remaining
+    fi
+    printf '%s' "$files"
+}
+
+check_merge_probe() {
+    local files
+    if ! files=$(merge_probe_conflicts "$@"); then
+        log CRITICAL "REBASE-PROBE-FAIL $1 local=$2 remote=$3; skipping push"
         return 1
+    fi
+    if [[ -n "$files" ]]; then
+        log ERROR "REBASE-CONFLICT $1 files=$files local=$2 remote=$3"
+        echo "WARNING: rebase has conflicts in $files; skipping push for $1" >&2
+        return 2
     fi
 }
 
@@ -902,63 +927,12 @@ restore_merge_probe() {
 # A clean merge can still hide conflicts in intermediate commits.
 handle_diverged() {
     local local_rev=$1 remote_rev=$2
-    local probe_change conflict_files pre_probe_op
     # resolve-by-attrs is the .gitattributes-driven auto-resolver. Looked up
     # once here so both the probe-resolution path and the post-rebase path
     # can use it. Empty if not installed — both paths check.
     local resolver="$SCRIPT_DIR/bin/resolve-by-attrs"
     [ -x "$resolver" ] || resolver=""
-    pre_probe_op=$(jj op log --no-graph --limit 1 -T 'id' 2>/dev/null)
-    if [ -z "$pre_probe_op" ]; then
-        log CRITICAL "REBASE-PROBE-FAIL ${SYNC_BM}: could not save the operation before the probe"
-        SYNC_CONFLICT=1
-        return 0
-    fi
-    if ! jj new --no-edit "$local_rev" "$remote_rev" -m "rebase-probe" 2>/dev/null; then
-        restore_merge_probe "$SYNC_BM" "$pre_probe_op" || true
-        log CRITICAL "REBASE-PROBE-FAIL ${SYNC_BM} local=$local_rev remote=$remote_rev; skipping push"
-        echo "WARNING: failed to create rebase probe for $SYNC_BM; skipping push" >&2
-        SYNC_CONFLICT=1
-        return 0
-    fi
-    probe_change=$(jj log -r 'latest("'"$local_rev"'"+ & "'"$remote_rev"'"+, 1)' --no-graph -T 'change_id' 2>/dev/null | head -1)
-    if [ -z "$probe_change" ]; then
-        restore_merge_probe "$SYNC_BM" "$pre_probe_op" || true
-        log CRITICAL "REBASE-PROBE-FAIL ${SYNC_BM}: could not locate probe commit"
-        echo "WARNING: could not locate rebase probe for $SYNC_BM; skipping push" >&2
-        SYNC_CONFLICT=1
-        return 0
-    fi
-    if jj log -r "$probe_change" --no-graph -T 'if(conflict, "conflict")' 2>/dev/null | grep -q conflict; then
-        conflict_files=$(jj resolve --list -r "$probe_change" 2>/dev/null | awk 'NF {print $1}' | paste -sd, -)
-        # Best-effort: try to clear the probe's conflicts via .gitattributes
-        # merge=<driver> directives. We pass `-r <probe>` to the resolver so
-        # @ stays where it was — using `jj edit` would carry the working-copy
-        # snapshot onto the probe and corrupt its content.
-        local remaining
-        if [ -n "$resolver" ]; then
-            "$resolver" -r "$probe_change" >/dev/null 2>&1 || true
-            remaining=$(jj resolve --list -r "$probe_change" 2>/dev/null | awk 'NF {print $1}' | paste -sd, -)
-        else
-            remaining="$conflict_files"
-        fi
-
-        if [ -n "$remaining" ]; then
-            log ERROR "REBASE-CONFLICT ${SYNC_BM} files=${remaining} local=$local_rev remote=$remote_rev"
-            echo "WARNING: rebase has conflicts in ${remaining}; skipping push for $SYNC_BM" >&2
-            restore_merge_probe "$SYNC_BM" "$pre_probe_op" || true
-            # Mark that the bookmark sync hit a conflict so step_rebase_local_chain
-            # doesn't follow up by rebasing the working copy onto the remote tip
-            # (that would re-introduce the conflict markers into @- and silently
-            # diverge from the snapshot we just pushed).
-            SYNC_CONFLICT=1
-            return 0
-        fi
-        log INFO "RESOLVED-BY-ATTRS ${SYNC_BM} files=${conflict_files} (cleared by .gitattributes drivers)"
-        # The rebase can create conflicts in intermediate commits.
-        # Apply the merge drivers again after the rebase.
-    fi
-    if ! restore_merge_probe "$SYNC_BM" "$pre_probe_op"; then
+    if ! check_merge_probe "$SYNC_BM" "$local_rev" "$remote_rev" "$resolver"; then
         SYNC_CONFLICT=1
         return 0
     fi
@@ -1200,38 +1174,17 @@ lb_tip_above() {
 # it is. resolve-by-attrs clears conflicts that .gitattributes drivers can merge. A
 # rebase that still produces conflicted commits is rewound.
 lb_rebase() {
-    local b=$1 local_rev=$2 remote_rev=$3 pre_op pre_probe_op change new probe c protected mutable_roots
+    local b=$1 local_rev=$2 remote_rev=$3 pre_op change new c protected mutable_roots
     local sources="roots(${remote_rev}..${local_rev})"
     local -a retained_parents=()
     local resolver="$SCRIPT_DIR/bin/resolve-by-attrs"
     [ -x "$resolver" ] || resolver=""
-    pre_probe_op=$(jj op log --no-graph --limit 1 -T 'id' 2>/dev/null)
-    if [ -z "$pre_probe_op" ]; then
-        log CRITICAL "REBASE-PROBE-FAIL ${b}: could not save the operation before the probe"
-        return 1
-    fi
-    if jj new --no-edit "$local_rev" "$remote_rev" -m "rebase-probe" >/dev/null 2>&1; then
-        probe=$(jj log -r "latest(${local_rev}+ & ${remote_rev}+, 1)" --no-graph -T 'change_id ++ "|" ++ if(conflict, "c")' 2>/dev/null)
-        if [ -z "${probe%%|*}" ]; then
-            restore_merge_probe "$b" "$pre_probe_op" || true
-            log CRITICAL "REBASE-PROBE-FAIL ${b}: could not locate probe commit"
-            return 1
-        fi
-        if [ "${probe#*|}" = "c" ] && [ -n "$resolver" ]; then
-            "$resolver" -r "${probe%%|*}" >/dev/null 2>&1 || true
-            [ -z "$(jj resolve --list -r "${probe%%|*}" 2>/dev/null)" ] && probe="${probe%%|*}|"
-        fi
-        restore_merge_probe "$b" "$pre_probe_op" || return 1
-        if [ "${probe#*|}" = "c" ]; then
-            log ERROR "REBASE-CONFLICT ${b} local=$local_rev remote=$remote_rev; push skipped"
+    check_merge_probe "$b" "$local_rev" "$remote_rev" "$resolver" || {
+        if [ "$?" -eq 2 ]; then
             jj bookmark set "$b" -r "$local_rev" --allow-backwards >/dev/null 2>&1
-            return 1
         fi
-    else
-        restore_merge_probe "$b" "$pre_probe_op" || true
-        log CRITICAL "REBASE-PROBE-FAIL ${b} local=$local_rev remote=$remote_rev; skipping push"
         return 1
-    fi
+    }
     pre_op=$(jj op log --no-graph --limit 1 -T 'id.short()' 2>/dev/null)
     change=$(jj log -r "$local_rev" --no-graph -T 'change_id' 2>/dev/null)
     protected=$(jj log -r "heads((${remote_rev}..${local_rev}) & immutable())" \

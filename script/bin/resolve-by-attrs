@@ -4,14 +4,13 @@
 # [merge "<name>"] driver entries. Always exits 0 (best-effort helper);
 # unresolvable conflicts are left in place for the human.
 #
-# Usage:  resolve-by-attrs [-r REVSET] [DIR]
+# Usage:  resolve-by-attrs [--at-operation OP] [-r REVSET] [DIR]
 #         resolve-by-attrs --help
 #
 #   -r/--rev REVSET   Resolve conflicts at REVSET instead of @. The revset
-#                     must select a single commit. Useful for callers like
-#                     sync_repo that have a probe/rebase commit at @- they
-#                     want to clean up without disturbing @.
+#                     must select a single commit.
 #   DIR               Repo directory (defaults to current working directory).
+#   --at-operation OP  Resolve in detached operations and print the final operation ID.
 #
 # Why this exists:
 #   jj has no per-path merge-driver registry like git's gitattributes. The
@@ -45,6 +44,8 @@ warn() { printf '\033[33m!\033[0m %s\n' "$*" >&2; }
 
 REV="@"
 DIR="."
+operation=""
+op_args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -53,6 +54,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     -r|--rev)
       REV="$2"; shift 2 ;;
+    --at-operation)
+      operation=${2:?missing operation ID}; shift 2 ;;
     --)
       shift; DIR="${1:-.}"; break ;;
     -*)
@@ -61,6 +64,29 @@ while [[ $# -gt 0 ]]; do
       DIR="$1"; shift ;;
   esac
 done
+
+if [[ -n "$operation" ]]; then
+  source "$(dirname "$0")/../lib/jj-detached-operation.sh" || exit 1
+  op_args=(--at-op "$operation")
+  exec 3>&1 >&2
+fi
+
+WORK=""
+finish() {
+  [[ -z "$WORK" ]] || rm -rf -- "$WORK"
+  [[ -z "$operation" ]] || printf '%s\n' "$operation" >&3
+}
+trap finish EXIT
+
+resolve_file() {
+  if [[ -z "$operation" ]]; then
+    jj "$@"
+  else
+    local next
+    next=$(jj_detached_operation "$operation" "$@") || return 1
+    operation=$next
+  fi
+}
 
 if [[ ! -d "$DIR" ]]; then
   err "not a directory: $DIR"
@@ -79,7 +105,7 @@ fi
 #   <path>    <N>-sided conflict
 # one per line. Strip the trailing "    N-sided conflict" so paths with
 # spaces survive intact. If --list says no conflicts, exit early.
-list_out=$(jj resolve --list -r "$REV" 2>&1) || true
+list_out=$(jj "${op_args[@]}" resolve --list -r "$REV" 2>&1) || true
 if echo "$list_out" | grep -qi 'no conflicts found\|no conflicts'; then
   info "no conflicts at $REV — nothing to do"
   exit 0
@@ -109,8 +135,7 @@ fi
 # define the "shim" tool that proxies to either git's merge.<name>.driver
 # or our own union emulation. Each shim invocation reads its behaviour out
 # of an env var so we don't have to rewrite the toml per file.
-WORK=$(mktemp -d /tmp/resolve-by-attrs.XXXXXX)
-trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d /tmp/resolve-by-attrs.XXXXXX) || exit 0
 
 cat > "$WORK/jj-config.toml" <<EOF
 [merge-tools.shim]
@@ -186,7 +211,7 @@ for p in "${PATHS[@]}"; do
          | awk -v RS='\0' 'NR==3 {print; exit}')
   case "$attr" in
     theirs)
-      if jj resolve --tool=:theirs -r "$REV" -- "$p" >/dev/null 2>&1; then
+      if resolve_file resolve --tool=:theirs -r "$REV" -- "$p" >/dev/null 2>&1; then
         ok "$p: merge=theirs -> :theirs"
         resolved=$((resolved+1))
       else
@@ -195,7 +220,7 @@ for p in "${PATHS[@]}"; do
       fi
       ;;
     ours)
-      if jj resolve --tool=:ours -r "$REV" -- "$p" >/dev/null 2>&1; then
+      if resolve_file resolve --tool=:ours -r "$REV" -- "$p" >/dev/null 2>&1; then
         ok "$p: merge=ours -> :ours"
         resolved=$((resolved+1))
       else
@@ -205,7 +230,7 @@ for p in "${PATHS[@]}"; do
       ;;
     union)
       if RESOLVER_ACTION=union RESOLVER_PATH="$p" \
-         jj --config-file "$WORK/jj-config.toml" resolve --tool=shim -r "$REV" -- "$p" \
+         resolve_file --config-file "$WORK/jj-config.toml" resolve --tool=shim -r "$REV" -- "$p" \
          >/dev/null 2>&1; then
         ok "$p: merge=union -> concatenated"
         resolved=$((resolved+1))
@@ -228,7 +253,7 @@ for p in "${PATHS[@]}"; do
         continue
       fi
       if RESOLVER_ACTION=driver RESOLVER_DRIVER="$driver" RESOLVER_PATH="$p" \
-         jj --config-file "$WORK/jj-config.toml" resolve --tool=shim -r "$REV" -- "$p" \
+         resolve_file --config-file "$WORK/jj-config.toml" resolve --tool=shim -r "$REV" -- "$p" \
          >/dev/null 2>&1; then
         ok "$p: merge=$attr -> driver"
         resolved=$((resolved+1))

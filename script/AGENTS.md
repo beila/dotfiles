@@ -69,7 +69,7 @@ Most jobs are scheduled via `dotfiles.schedule` (see `home-manager.configsymlink
 - `sync.repo-history-exclude = "<Perl regex>"` — commands that match are not exported. The default is `(?i)(passw|secret|token|api[_-]?key|authorization:|bearer\s|private[_-]?key)`. An empty value disables the filter. An invalid regex logs `BAD-CONFIG` and skips the push.
 - `sync.remote-bookmark = "BOOKMARK@REMOTE"` (e.g. `main@backup`) — bookmark-sync path: raw Git discovers and fetches only `refs/heads/BOOKMARK` by URL without writing refs/FETCH_HEAD; a short locked phase updates `refs/remotes/REMOTE/BOOKMARK`, runs `jj git import`, and reconciles ancestry. Push uses the prepared immutable commit ID through raw Git, followed by another short locked tracking-ref import.
 
-- `sync.bookmarks = "BOOKMARK@REMOTE ..."` (e.g. `"main@backup build@backup"`, processed in that order) — listed-bookmark path: each bookmark is synced as it is and never moved to `@-`. Transport matches the bookmark-sync path (raw Git fetch by URL unlocked; tracking-ref update + `jj git import` + `jj bookmark track` locked). Reconcile per bookmark: missing locally → created from the remote; remote ahead → `FAST-FORWARD`; local ahead → push; diverged and every remote-only commit (`L..R`) is a predecessor of a local commit in `jj evolog -r R..L` → `REWRITTEN`: this machine rewrote the pushed commits (`jj rebase -B`, `jj split`, `jj describe`), so L replaces R. It is a delete+push because gitfarm rejects force pushes, with a fresh `ls-remote` lease check just before. A rebase here would stack the new commits on their old versions and duplicate every change; commits from another machine are never local predecessors, so they still go to the rebase. Other divergence → a merge probe (`jj new --no-edit L R`) and, when clean, `jj rebase -s roots(R..L) -d R`, which also moves descendants such as `@`. `resolve-by-attrs` runs on a conflicted probe and on each conflicted rebased commit (oldest first). A probe conflict that remains logs `REBASE-CONFLICT` and leaves the bookmark at the local commit. A rebase that still leaves conflicted commits is rewound with `jj op restore`. The rebased tip is found as `change_id(L) & R+::`, because R can hold an older commit of the same change. A bookmark that jj import left conflicted keeps its non-remote side. Before a push, remaining commits without a description in `R..L` (for a new bookmark: `::L ~ ::remote_bookmarks()`) skip that bookmark with `SKIP-PUSH … commits without description` at ERROR. Listed reconciliation runs before `prepare_bookmark_sync`, because a rebase can rewrite `@-`. An entry equal to `sync.remote-bookmark`, a duplicate, or one without `@` is `BAD-CONFIG`. The `@` working-copy commit is still made, as with the other keys.
+- `sync.bookmarks = "BOOKMARK@REMOTE ..."` (e.g. `"main@backup build@backup"`, processed in that order) — listed-bookmark path: each bookmark is synced as it is and never moved to `@-`. Transport matches the bookmark-sync path (raw Git fetch by URL unlocked; tracking-ref update + `jj git import` + `jj bookmark track` locked). Reconcile per bookmark: missing locally → created from the remote; remote ahead → `FAST-FORWARD`; local ahead → push; diverged and every remote-only commit (`L..R`) is a predecessor of a local commit in `jj evolog -r R..L` → `REWRITTEN`: this machine rewrote the pushed commits (`jj rebase -B`, `jj split`, `jj describe`), so L replaces R. It is a delete+push because gitfarm rejects force pushes, with a fresh `ls-remote` lease check just before. A rebase here would stack the new commits on their old versions and duplicate every change; commits from another machine are never local predecessors, so they still go to the rebase. Other divergence → a merge probe (`jj --at-op @ --no-integrate-operation new L R`) and, when clean, `jj rebase -s roots(R..L) -d R`, which also moves descendants such as `@`. `resolve-by-attrs` runs on a conflicted probe and on each conflicted rebased commit (oldest first). A probe conflict that remains logs `REBASE-CONFLICT` and leaves the bookmark at the local commit. A rebase that still leaves conflicted commits is rewound with `jj op restore`. The rebased tip is found as `change_id(L) & R+::`, because R can hold an older commit of the same change. A bookmark that jj import left conflicted keeps its non-remote side. Before a push, remaining commits without a description in `R..L` (for a new bookmark: `::L ~ ::remote_bookmarks()`) skip that bookmark with `SKIP-PUSH … commits without description` at ERROR. Listed reconciliation runs before `prepare_bookmark_sync`, because a rebase can rewrite `@-`. An entry equal to `sync.remote-bookmark`, a duplicate, or one without `@` is `BAD-CONFIG`. The `@` working-copy commit is still made, as with the other keys.
 
 All bookmark and repository-history fetches pass `--no-recurse-submodules`.
 Sync transfers the parent repository and its recorded submodule commit IDs;
@@ -98,11 +98,11 @@ import behavior. `script/test_sync_repo_rebase_attrs.sh` verifies that fetching
 or publishing a rewritten ancestor preserves both local and remote dependent
 branches and the visible history.
 
-Merge probes restore their starting operation after checking the merge, including
-attribute-based resolution. Abandoning only the temporary probe leaves previously
-abandoned remote ancestors visible again. On 2026-11-05, that behavior recreated
-IgnitionX's divergent history after a manual cleanup. Both bookmark modes now
-restore the full view, and a failed probe or restore prevents a rebase and push.
+Both bookmark modes create the merge probe with `--at-op @ --no-integrate-operation`.
+Within that detached operation, `@` names the merge. Attribute resolution creates
+further detached operations. The live working copy retains edits made during the
+probe, concurrent revisions stay visible, and abandoned remote ancestors stay hidden.
+`script/test_sync_repo_probe.sh` exercises both modes through a local bare remote.
 `script/test_sync_repo_hidden_history.sh` checks two consecutive failed syncs in
 each mode and verifies the visible history, bookmarks, working copy, and remote.
 
@@ -122,12 +122,14 @@ under `electra/sync-recovery-20261106/` before either shared bookmark changed.
 
 Under the local-state lock, `jj log -r @` takes the required working-copy snapshot and reads its change ID and parents together.
 Its size-limit warnings produce `REFUSED-SNAPSHOT` for the skipped files.
+`jj new` requires the saved change at `@` and includes edits made to that change before the command runs. A switch to another change stops the snapshot.
+If the resulting parent is nonempty and undescribed, `commit-msg` reads its exact commit ID. `jj describe` checks that the commit is still the workspace parent.
 If this command, `jj new`, `commit-msg`, or the required `jj describe` fails, the script logs `SNAPSHOT-FAIL` at ERROR and exits 1 before remote discovery or transfer.
-An interrupted `jj describe` can leave two versions of the saved change. A workspace backup selects the version at the working-copy parent.
+An interrupted `jj describe` can leave two versions of the saved change. A workspace backup selects the version at the working-copy parent, including rewrites from describing its ancestors.
 If the parent has moved, the saved change must identify one commit before transfer can start.
 Both bookmark modes use `jj --ignore-working-copy git remote list` to read the configured remote names.
 A missing remote produces an INFO skip. A failed list or URL lookup produces `REMOTE-LIST-FAIL`.
-Run `bash script/test_sync_repo_snapshot.sh` for the locked-index and discovery cases.
+Run `bash script/test_sync_repo_snapshot.sh` for the locked-index, concurrent-edit, divergent-snapshot and remote discovery cases.
 
 **With no push target configured**, the health check and `jj workspace update-stale` still precede the required snapshot.
 `snapshot_at_to_push_rev` finalizes WIP and `step_describe_local_chain` handles older descriptions before `NO-SYNC-CONFIG` at INFO and exit 0.
@@ -243,7 +245,7 @@ Env-overridable for tests: `BATTERY_NOTIFY_BAT_DIR`, `BATTERY_NOTIFY_POWER_SUPPL
 
 Driver dispatch goes through a transient `[merge-tools.shim]` written to a temp toml and passed via `jj --config-file`. The shim seeds `$output` with `cat $left > $output` (not `cp`) because jj creates the placeholder files read-only and `cp` would preserve that mode, breaking drivers that try to write to `%A`. Driver rc≠0 means "couldn't fully resolve" — jj keeps the original first-class conflict, which is what we want (jj's conflict view is richer than text markers).
 
-Always exits 0 (best-effort helper). `sync_repo` calls it on the conflicted probe (`-r <probe>`) before the linear rebase, then on each conflicted local commit from oldest to newest. Rebase does not apply merge drivers. If anything remains after these attempts, `jj op restore` rewinds.
+With `--at-operation OP`, the resolver prints the final detached operation ID. An unresolved probe conflict skips the rebase. After the real rebase, `sync_repo` calls the resolver on each conflicted local commit from oldest to newest. If a conflict remains, `jj op restore` rewinds the rebase.
 
 Test harness: `script/test_resolve-by-attrs.sh` (32 assertions across 14 scenarios — theirs/ours/union/text/binary/custom-driver/unknown/mixed-batch/path-with-spaces/non-colocated/conflicted-`.gitattributes`/cwd-default/count-reporting).
 
