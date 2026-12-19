@@ -62,7 +62,7 @@
 #     LOG_NOTIFY_CMD            path to notifier; default $DOTFILES_ROOT/bin/notify-webhook
 #     LOG_NOTIFY_DEDUP_WINDOW   seconds; suppress re-notification of the same
 #                               (TAG, CONTEXT, LEVEL, normalized-msg) signature
-#                               within this window. Default 21600 (6h); 0 disables.
+#                               Use 21600 (6h) by default, 0 to disable, or once for no expiry.
 #     LOG_NOTIFY_DEDUP_DIR      directory for dedup state files; default
 #                               $LOG_ROOT/.notify-dedup
 #     LOG_NOTIFY_KEY            optional exact identity for a message whose measurements vary
@@ -315,15 +315,17 @@ _log_dedup_key() {
 # $LOG_ROOT isn't touched mid-run (important when $LOG_ROOT is inside a
 # synced repo). We read existing on-disk state to honour prior-run dedup.
 _log_notify_dedup_ok() {
-    [ "${LOG_NOTIFY_DEDUP_WINDOW:-0}" -le 0 ] && return 0
+    local window=${LOG_NOTIFY_DEDUP_WINDOW:-0}
+    if [ "$window" != once ] && [ "$window" -le 0 ]; then return 0; fi
     local key=$1
     local f="$LOG_NOTIFY_DEDUP_DIR/$key"
     # On-disk state from previous processes
     if [ -f "$f" ]; then
+        [ "$window" = once ] && return 1
         local last_ts now
         last_ts=$(stat -c %Y "$f" 2>/dev/null || echo 0)
         now=$(date +%s)
-        if [ $((now - last_ts)) -lt "$LOG_NOTIFY_DEDUP_WINDOW" ]; then
+        if [ $((now - last_ts)) -lt "$window" ]; then
             return 1
         fi
     fi

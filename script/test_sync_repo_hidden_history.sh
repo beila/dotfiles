@@ -5,10 +5,11 @@ dotfiles_root=$(cd "$(dirname "$0")/.." && pwd)
 test_root=$(mktemp -d /tmp/sync_repo_hidden_history.XXXXXX)
 trap 'rm -rf "$test_root"' EXIT
 
-export LOG_ROOT="$test_root/logs"
 export LOG_REL_BASE="$test_root"
-export LOG_NOTIFY_MODE=never
-export LOG_KEEP_THRESHOLD=DEBUG
+export LOG_NOTIFY_MODE=always LOG_NOTIFY_WAIT=1 NOTIFY_BACKEND=mock
+export LOG_NOTIFY_CMD="$dotfiles_root/bin/notify-webhook"
+export LOG_KEEP_THRESHOLD=ERROR
+unset LOG_NOTIFY_DEDUP_WINDOW SYNC_REBASE_CONFLICT_DEDUP_WINDOW
 export SYNC_LOG_ROOT_KEEP=1
 export XDG_STATE_HOME="$test_root/state"
 
@@ -23,6 +24,8 @@ check() {
 }
 
 for mode in remote-bookmark bookmarks; do
+    export LOG_ROOT="$test_root/logs-$mode" NOTIFY_MOCK_FILE="$test_root/notifications-$mode"
+    export LOG_NOTIFY_DEDUP_DIR="$LOG_ROOT/.notify-dedup"
     checkout="$test_root/local-$mode"
     remote="$test_root/remote-$mode.git"
     git init --bare -q -b main "$remote"
@@ -63,6 +66,7 @@ for mode in remote-bookmark bookmarks; do
 
     for attempt in first second; do
         bash "$dotfiles_root/script/sync_repo" "$checkout" > "$test_root/$mode-$attempt.out" 2>&1
+        touch -d '2 days ago' "$LOG_NOTIFY_DEDUP_DIR"/*
         check "$mode: the $attempt failed probe preserves visible history" "$visible_before" \
             "$(jj -R "$checkout" log -r 'all()' --no-graph -T 'commit_id ++ "\n"' | sort)"
         check "$mode: the $attempt failed probe preserves the bookmark" "$local_before" \
@@ -72,8 +76,23 @@ for mode in remote-bookmark bookmarks; do
         check "$mode: the $attempt failed probe preserves the remote" "$remote_before" \
             "$(git --git-dir="$remote" rev-parse main)"
     done
-    check "$mode: the merge conflict is reported" true \
-        "$(rg -q 'REBASE-CONFLICT main' "$LOG_ROOT" && printf true)"
+    check "$mode: both logs retain the conflict" 2 \
+        "$(rg -l '\[ERROR\].*REBASE-CONFLICT main ' "$LOG_ROOT" | wc -l)"
+    check "$mode: an unchanged conflict sends one alert" 1 \
+        "$(rg -c 'REBASE-CONFLICT main ' "$NOTIFY_MOCK_FILE")"
+
+    if [[ $mode == bookmarks ]]; then
+        jj -R "$checkout" describe -r main -m 'revised local description' >/dev/null 2>&1
+        jj -R "$checkout" bookmark create second -r main >/dev/null 2>&1
+        git --git-dir="$remote" update-ref refs/heads/second "$remote_before"
+        jj -R "$checkout" config set --repo sync.bookmarks 'main@origin second@origin'
+        for attempt in third fourth; do
+            bash "$dotfiles_root/script/sync_repo" "$checkout" > "$test_root/$mode-$attempt.out" 2>&1
+            touch -d '2 days ago' "$LOG_NOTIFY_DEDUP_DIR"/*
+        done
+        check "a changed commit sends one fresh alert" 2 "$(rg -c 'REBASE-CONFLICT main ' "$NOTIFY_MOCK_FILE")"
+        check "a second bookmark sends its own alert" 1 "$(rg -c 'REBASE-CONFLICT second ' "$NOTIFY_MOCK_FILE")"
+    fi
 done
 
 [ "$fail" -eq 0 ]

@@ -117,6 +117,7 @@ _rel_home=${_rel_home#dev/}
 _rel_home=${_rel_home#brazil-repos/}
 LOG_CONTEXT=$(printf '%s' "$_rel_home" | tr / -)
 SYNC_PACK_SIZE_DEDUP_WINDOW=${SYNC_PACK_SIZE_DEDUP_WINDOW:-${LOG_NOTIFY_DEDUP_WINDOW:-86400}}
+SYNC_REBASE_CONFLICT_DEDUP_WINDOW=${SYNC_REBASE_CONFLICT_DEDUP_WINDOW:-${LOG_NOTIFY_DEDUP_WINDOW:-once}}
 # shellcheck source=/dev/null
 source "$DOTFILES_ROOT/script/logger/log.sh"
 
@@ -142,6 +143,12 @@ log_git_error() {
         local LOG_NOTIFY_KEY="pack-size-limit $MACHINE_NAME $destination"
         local LOG_NOTIFY_DEDUP_WINDOW=$SYNC_PACK_SIZE_DEDUP_WINDOW
     fi
+    log ERROR "$message"
+}
+
+log_rebase_conflict() {
+    local message="REBASE-CONFLICT $2"
+    local LOG_NOTIFY_KEY="$1 $message" LOG_NOTIFY_DEDUP_WINDOW=$SYNC_REBASE_CONFLICT_DEDUP_WINDOW
     log ERROR "$message"
 }
 
@@ -911,14 +918,14 @@ merge_probe_conflicts() {
 }
 
 check_merge_probe() {
-    local files
-    if ! files=$(merge_probe_conflicts "$@"); then
-        log CRITICAL "REBASE-PROBE-FAIL $1 local=$2 remote=$3; skipping push"
+    local bookmark=$1 local_rev=$2 remote_rev=$3 resolver=$4 remote=$5 files
+    if ! files=$(merge_probe_conflicts "$bookmark" "$local_rev" "$remote_rev" "$resolver"); then
+        log CRITICAL "REBASE-PROBE-FAIL $bookmark local=$local_rev remote=$remote_rev; skipping push"
         return 1
     fi
     if [[ -n "$files" ]]; then
-        log ERROR "REBASE-CONFLICT $1 files=$files local=$2 remote=$3"
-        echo "WARNING: rebase has conflicts in $files; skipping push for $1" >&2
+        log_rebase_conflict "$remote" "$bookmark files=$files local=$local_rev remote=$remote_rev"
+        echo "WARNING: rebase has conflicts in $files; skipping push for $bookmark" >&2
         return 2
     fi
 }
@@ -932,7 +939,7 @@ handle_diverged() {
     # can use it. Empty if not installed — both paths check.
     local resolver="$SCRIPT_DIR/bin/resolve-by-attrs"
     [ -x "$resolver" ] || resolver=""
-    if ! check_merge_probe "$SYNC_BM" "$local_rev" "$remote_rev" "$resolver"; then
+    if ! check_merge_probe "$SYNC_BM" "$local_rev" "$remote_rev" "$resolver" "$SYNC_REMOTE"; then
         SYNC_CONFLICT=1
         return 0
     fi
@@ -960,7 +967,7 @@ handle_diverged() {
     fi
     post_remaining=$(jj log -r "(${remote_rev}..@-) & conflicts()" --no-graph -T 'change_id.short() ++ " "' 2>/dev/null)
     if [ -n "$post_remaining" ]; then
-        log ERROR "REBASE-CONFLICT ${SYNC_BM} changes=${post_remaining% } local=$local_rev remote=$remote_rev (after rebase auto-resolve attempt)"
+        log_rebase_conflict "$SYNC_REMOTE" "${SYNC_BM} changes=${post_remaining% } local=$local_rev remote=$remote_rev (after rebase auto-resolve attempt)"
         echo "WARNING: rebase has conflicts; rewinding and skipping push for $SYNC_BM" >&2
         [ -n "$pre_rebase_op" ] && jj op restore "$pre_rebase_op" 2>/dev/null || true
         SYNC_CONFLICT=1
@@ -1036,7 +1043,10 @@ step_rebase_local_chain() {
     # a rebase that adds a conflict, so that the next run does not push it.
     after=$(jj log -r "::@ & conflicts()" --no-graph -T 'change_id ++ "\n"' 2>/dev/null | sort)
     if [ -n "$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$')" ]; then
-        log ERROR "REBASE-CONFLICT ${SYNC_BM} (local chain onto ${SYNC_BM}@${SYNC_REMOTE}); rebase rewound"
+        local local_rev remote_rev
+        local_rev=$(jj --at-op "$op" log -r @ --no-graph -T commit_id)
+        remote_rev=$(jj --at-op "$op" log -r "${SYNC_BM}@${SYNC_REMOTE}" --no-graph -T commit_id)
+        log_rebase_conflict "$SYNC_REMOTE" "${SYNC_BM} local=$local_rev remote=$remote_rev (local chain onto ${SYNC_BM}@${SYNC_REMOTE}); rebase rewound"
         [ -n "$op" ] && jj op restore "$op" 2>/dev/null || true
     fi
 }
@@ -1174,12 +1184,12 @@ lb_tip_above() {
 # it is. resolve-by-attrs clears conflicts that .gitattributes drivers can merge. A
 # rebase that still produces conflicted commits is rewound.
 lb_rebase() {
-    local b=$1 local_rev=$2 remote_rev=$3 pre_op change new c protected mutable_roots
+    local b=$1 local_rev=$2 remote_rev=$3 remote=$4 pre_op change new c protected mutable_roots
     local sources="roots(${remote_rev}..${local_rev})"
     local -a retained_parents=()
     local resolver="$SCRIPT_DIR/bin/resolve-by-attrs"
     [ -x "$resolver" ] || resolver=""
-    check_merge_probe "$b" "$local_rev" "$remote_rev" "$resolver" || {
+    check_merge_probe "$b" "$local_rev" "$remote_rev" "$resolver" "$remote" || {
         if [ "$?" -eq 2 ]; then
             jj bookmark set "$b" -r "$local_rev" --allow-backwards >/dev/null 2>&1
         fi
@@ -1212,7 +1222,7 @@ lb_rebase() {
         new=$(lb_tip_above "$change" "$remote_rev")
     fi
     if [ -z "$new" ] || [ -n "$(jj log -r "(${remote_rev}..${new}) & conflicts()" --no-graph -T '"y"' 2>/dev/null)" ]; then
-        log ERROR "REBASE-CONFLICT ${b} local=$local_rev remote=$remote_rev; rewound, push skipped"
+        log_rebase_conflict "$remote" "${b} local=$local_rev remote=$remote_rev; rewound, push skipped"
         [ -n "$pre_op" ] && jj op restore "$pre_op" >/dev/null 2>&1
         # The import can leave the bookmark conflicted. Keep the local side for the manual merge.
         jj bookmark set "$b" -r "$local_rev" --allow-backwards >/dev/null 2>&1
@@ -1280,7 +1290,7 @@ reconcile_listed_bookmarks() {
                         LB_PUSH_REPLACE[$i]=1
                         log INFO "REWRITTEN ${b}@${r} local=$local_rev replaces remote=$remote_rev"
                     else
-                        local_rev=$(lb_rebase "$b" "$local_rev" "$remote_rev") || continue
+                        local_rev=$(lb_rebase "$b" "$local_rev" "$remote_rev" "$r") || continue
                     fi
                     ;;
             esac
