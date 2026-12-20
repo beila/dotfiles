@@ -25,6 +25,15 @@ let
     doCheck = false;
   };
 
+  albert =
+    if pkgs.albert.version == "35.2.0" then
+      pkgs.albert.overrideAttrs (old: {
+        postPatch = (old.postPatch or "") + ''
+          substituteInPlace src/icon/filetypeicon.cpp \
+            --replace-fail '#include <QFileIconProvider>' $'#include <QFileIconProvider>\n#include <QFileInfo>'
+        '';
+      })
+    else pkgs.albert;
   anki = config.lib.nixGL.wrap pkgs.anki;
   vivaldi = pkgs.vivaldi.override {
     proprietaryCodecs = true;
@@ -70,7 +79,7 @@ in
     # # "Hello, world!" when run.
     # pkgs.hello
 
-    pkgs.albert
+    albert
     anki
     pkgs.bat
     pkgs.brightnessctl
