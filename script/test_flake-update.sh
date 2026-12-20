@@ -19,7 +19,21 @@ export LOG_REL_BASE="$TMPDIR"
 export LOG_MACHINE_NAME="testhost"
 export LOG_NOTIFY_MODE=never
 export LOG_KEEP_THRESHOLD=DEBUG  # persist all log lines for assertions
-export DOTFILES_ROOT
+mkdir -p "$TMPDIR/dotfiles/bin"
+ln -s "$DOTFILES_ROOT/script" "$TMPDIR/dotfiles/script"
+ln -s "$DOTFILES_ROOT/bin/notify-webhook" "$TMPDIR/dotfiles/bin/notify-webhook"
+export DOTFILES_ROOT="$TMPDIR/dotfiles"
+export STUB_RESERVE="$TMPDIR/reserve"
+export NIX_STORE_DIR="$TMPDIR/nix-store"
+cat > "$DOTFILES_ROOT/bin/disk-cleanup" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_RESERVE"
+if [[ -e $STUB_RESERVE.fail ]]; then
+    echo "Free-space target missed." >&2
+    exit 1
+fi
+EOF
+chmod +x "$DOTFILES_ROOT/bin/disk-cleanup"
 
 # Fake flake dir: real flake.nix + flake.lock with a "before" + "after" pair.
 FAKE_FLAKE="$TMPDIR/flake"
@@ -150,6 +164,7 @@ check_nogrep() {
 }
 
 reset_fixtures() {
+    rm -f "$STUB_RESERVE" "$STUB_RESERVE.fail"
     cp "$FAKE_FLAKE/flake.lock.before" "$FAKE_FLAKE/flake.lock"
     rm -rf "$LOG_ROOT"
     rm -f "$FAKE_FLAKE/result"
@@ -179,6 +194,7 @@ rc=$(run_under_test)
 check "exit 0" "0" "$rc"
 check_grep "INFO START"      '\[INFO\] START flake_dir=' "$(log_file)"
 check_grep "INFO build OK"   '\[INFO\] home-manager build OK' "$(log_file)"
+check "reserves space on the Nix store filesystem" "--reserve --path $NIX_STORE_DIR" "$(cat "$STUB_RESERVE")"
 check_grep "INFO no news"    'no unread home-manager news' "$(log_file)"
 check_grep "INFO DONE"       '\[INFO\] DONE flake_dir=' "$(log_file)"
 check_nogrep "no ERROR"      '\[ERROR\]' "$(log_file)"
@@ -252,6 +268,7 @@ rc=$(run_under_test)
 check "exit 0" "0" "$rc"
 check_grep "skipped fast path" 'flake.lock unchanged' "$(log_file)"
 check_nogrep "no build line"   'home-manager build OK' "$(log_file)"
+check "unchanged inputs skip cleanup" no "$([ -e "$STUB_RESERVE" ] && echo yes || echo no)"
 
 echo
 echo "=== Test 10: FLAKE_UPDATE_DRY_RUN=1 — skips nix call but runs build ==="
@@ -304,6 +321,15 @@ check "build exits 1" "1" "$rc"
 check_grep "alert reports incomplete validation" '\[ERROR\] home-manager build could not reach the Nix daemon.*configuration is unverified.*Connection refused' "$(log_file)"
 check "one outage alert" "1" "$(grep -c '\[ERROR\]' "$(log_file)")"
 check_nogrep "no switch prediction" 'switch will break' "$(log_file)"
+
+echo
+echo "=== Test 15: insufficient space stops the build ==="
+reset_fixtures; set_nix ok; set_hm fail
+touch "$STUB_RESERVE.fail"
+rc=$(run_under_test)
+check "reserve failure exits 1" "1" "$rc"
+check_grep "alert includes the cleanup failure" 'Home Manager build skipped.*Free-space target missed' "$(log_file)"
+check_nogrep "build was skipped" 'home-manager build FAILED' "$(log_file)"
 
 pass=$(cat "$PASS_FILE")
 fail=$(cat "$FAIL_FILE")

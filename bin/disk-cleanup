@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 
 GIB = 1024 ** 3
+DEFAULT_TARGET_CAP_GIB = 45
 CHECK_SECONDS = 120
 WRITE_TOLERANCE = 64 * 1024 ** 2
 DOTFILES = Path(__file__).resolve().parents[1]
@@ -477,7 +478,7 @@ def coordination_directory():
 
 
 @contextmanager
-def cleanup_lock(dry_run):
+def cleanup_lock(dry_run, *, wait=False):
     if dry_run:
         yield True
         return
@@ -486,7 +487,8 @@ def cleanup_lock(dry_run):
     fd = os.open(lock_dir / "disk-cleanup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+            fcntl.flock(lock, flags)
         except BlockingIOError:
             yield False
             return
@@ -514,7 +516,7 @@ def filesystem_limits(paths, args):
             continue
         capacity, _ = space(path)
         low = threshold(args.low, capacity, 5, 10)
-        target = threshold(args.target, capacity, 10, 20)
+        target = threshold(args.target, capacity, 10, DEFAULT_TARGET_CAP_GIB)
         if not 0 < low < target <= capacity:
             raise ValueError(f"{path}: require 0 < low < target <= filesystem size")
         disks[device] = (path, low, target)
@@ -594,10 +596,11 @@ def main():
     modes.add_argument("--watch", nargs="?", type=int, const=0, metavar="SECONDS",
                        help="check every two minutes, continuously or for the specified duration")
     modes.add_argument("--check", action="store_true", help="take one automatic recovery sample and exit")
+    modes.add_argument("--reserve", action="store_true", help="wait for other cleaners and reach the target before returning")
     parser.add_argument("--low", default=os.getenv("DISK_CLEANUP_LOW"),
                         help="start below this free space (default: 5%%, capped at 10 GiB)")
     parser.add_argument("--target", default=os.getenv("DISK_CLEANUP_TARGET"),
-                        help="stop at this free space (default: 10%%, capped at 20 GiB)")
+                        help=f"stop at this free space (default: 10%%, capped at {DEFAULT_TARGET_CAP_GIB} GiB)")
     parser.add_argument("--path", action="append", type=Path, help="check only the filesystem containing PATH (repeatable)")
     parser.add_argument("--repo", action="append", default=[], type=Path, help="include this jj or Git repository in GC")
     args = parser.parse_args()
@@ -609,7 +612,7 @@ def main():
             parser.error("--watch duration must be nonnegative")
         return watch(filesystem_limits(paths, args), args)
 
-    with cleanup_lock(args.dry_run) as acquired:
+    with cleanup_lock(args.dry_run, wait=args.reserve) as acquired:
         if not acquired:
             return 0
         sources = repositories = None
@@ -621,7 +624,10 @@ def main():
         for device, (path, low, target) in filesystem_limits(paths, args).items():
             caches = available_sources() if sources is None else sources
             repos = git_sources(args.repo) if repositories is None else repositories
-            results.append(collect(path, actions_for(path, device, caches, repos), low, target, args.dry_run))
+            trigger = target if args.reserve else low
+            cleaned = collect(path, actions_for(path, device, caches, repos), trigger, target, args.dry_run)
+            # A later cleaner can reach the reserve after an earlier cleaner fails.
+            results.append(cleaned or (args.reserve and space(path)[1] >= target))
         return 0 if all(results) else 1
 
 

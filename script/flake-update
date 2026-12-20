@@ -120,6 +120,11 @@ fi
 
 # --- Step 2: home-manager build (dry build, no activation) --------------------
 err=$(mktemp /tmp/flake-update.err.XXXXXX)
+if ! LOG_NOTIFY_MODE=never "$DOTFILES_ROOT/bin/disk-cleanup" --reserve --path "${NIX_STORE_DIR:-/nix/store}" 2>"$err"; then
+    log ERROR "Home Manager build skipped. Disk cleanup failed: $(tail -1 "$err")"
+    rm -f "$err"
+    exit 1
+fi
 if ! home-manager build --impure --flake . 2>"$err"; then
     # Prefer the underlying error over a dependency failure.
     summary=$(awk '

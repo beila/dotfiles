@@ -23,9 +23,12 @@ loader.exec_module(cleanup)
 class PressureTests(unittest.TestCase):
     def test_defaults_and_overrides(self):
         gib = cleanup.GIB
-        self.assertEqual(gib, cleanup.threshold(None, 20 * gib, 5, 10))
-        self.assertEqual(10 * gib, cleanup.threshold(None, 650 * gib, 5, 10))
-        self.assertEqual(20 * gib, cleanup.threshold(None, 650 * gib, 10, 20))
+        path = Path("/tmp")
+        defaults = SimpleNamespace(low=None, target=None)
+        for capacity, low, target in [(20, 1, 2), (650, 10, 45)]:
+            with patch.object(cleanup, "space", return_value=(capacity * gib, 0)):
+                limits = cleanup.filesystem_limits([path], defaults)
+                self.assertEqual((path, low * gib, target * gib), limits[path.stat().st_dev])
         self.assertEqual(3 * gib, cleanup.threshold("15%", 20 * gib, 0, 0))
         self.assertEqual(3 * gib, cleanup.threshold("3GiB", 20 * gib, 0, 0))
         with self.assertRaises(ValueError):
@@ -37,6 +40,28 @@ class PressureTests(unittest.TestCase):
             self.assertTrue(cleanup.collect("/", [("cache", cleaner)], 10, 20, False))
             self.assertTrue(cleanup.collect("/", [("cache", cleaner)], 15, 20, True))
         cleaner.assert_not_called()
+
+    def test_reserve_cleans_above_low_threshold_and_skips_when_ready(self):
+        gib = cleanup.GIB
+        free = 27 * gib
+        def release(deficit, target):
+            nonlocal free
+            free += deficit
+        cleaner = Mock(side_effect=release)
+        unavailable = Mock(side_effect=OSError("cache unavailable"))
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(cleanup, "coordination_directory", return_value=Path(tmp)), \
+                patch.object(cleanup, "space", side_effect=lambda path: (650 * gib, free)), \
+                patch.object(cleanup, "actions_for", return_value=[("first", unavailable), ("second", cleaner)]), \
+                patch.object(cleanup, "report"):
+            args = ["disk-cleanup", "--path", tmp]
+            with patch.object(sys, "argv", args):
+                self.assertEqual(0, cleanup.main())
+                cleaner.assert_not_called()
+            with patch.object(sys, "argv", args + ["--reserve"]):
+                self.assertEqual(0, cleanup.main())
+                self.assertEqual(0, cleanup.main())
+                cleaner.assert_called_once_with(18 * gib, 45 * gib)
 
     def test_recheck_and_stop_even_when_a_cleaner_fails(self):
         failed = Mock(side_effect=OSError("busy"))
@@ -86,7 +111,7 @@ class PressureTests(unittest.TestCase):
                 patch.object(sys, "argv", ["disk-cleanup", "--check", "--path", tmp]), \
                 patch.object(cleanup, "collect", return_value=True) as collect:
             gib = cleanup.GIB
-            samples = [(1, 0), (1, 1), (10, 1), (1, 1), (1, 1), (19, 1), (20, 1), (1, 1), (1, 2)]
+            samples = [(1, 0), (1, 1), (10, 1), (1, 1), (1, 1), (44, 1), (45, 1), (1, 1), (1, 2)]
             for index, (free, expected_passes) in enumerate(samples):
                 now = 120 * index
                 with patch.object(cleanup.time, "time", return_value=now), \

@@ -302,7 +302,11 @@ The picker is in `LOGRUN_TUI_SKIPLIST` so the shell runs it directly and persona
 - **kiro-cli `--agent default`** spawns MCP servers that become orphaned on exit — `commit-msg` uses `--agent no-mcp` to avoid this.
 ## Disk Cleanup
 
-`bin/disk-cleanup --dry-run` shows free space, thresholds, and available cleaners on each filesystem. Home Manager starts the watcher by default. Run `disk-cleanup` for a manual check. It starts below the smaller of 5% free or 10 gibibytes and aims for the smaller of 10% free or 20 gibibytes. For example, `disk-cleanup --path "$HOME" --low 5GiB --target 12GiB` checks the filesystem containing the home directory. Both thresholds accept a byte size or a percentage. A per-user lock serializes concurrent runs. Pressure, actions, and final free space go to the system log under `disk-cleanup`.
+`bin/disk-cleanup --dry-run` shows free space, thresholds, and available cleaners on each filesystem. Home Manager starts the watcher by default. Run `disk-cleanup` for a manual check. It starts below the smaller of 5% free or 10 gibibytes and aims for the smaller of 10% free or 45 gibibytes. Electra's December 2026 Home Manager build needed 29.4 gibibytes for unpacked downloads alone.
+
+Both thresholds accept a byte size or a percentage. For example, `disk-cleanup --path "$HOME" --low 5GiB --target 12GiB` checks the filesystem containing the home directory. A per-user lock serializes concurrent runs. Pressure, actions, and final free space go to the system log under `disk-cleanup`.
+
+`disk-cleanup --reserve --path /nix/store` waits for any active cleaner and uses the target as its trigger. The weekly Home Manager build uses this mode to check free space before it starts downloading.
 
 `DISK_CLEANUP_LOW` and `DISK_CLEANUP_TARGET` set default thresholds for the command. Home Manager supplies ccache and trash-cli.
 

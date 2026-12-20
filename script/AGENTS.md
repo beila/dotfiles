@@ -213,6 +213,8 @@ immutable upstream commits that a divergent rebase cannot rewrite.
 
 `script/flake-update` — weekly `systemd.user.timers.flake-update` (Sun 03:00 + 2h `RandomizedDelaySec` + `Persistent=true` so suspended laptops catch up). Runs `nix flake update` then `home-manager build --impure --flake .` (NEVER `switch`).
 
+Before each build, the job runs `disk-cleanup --reserve` on the Nix store filesystem. It waits for the cleanup target and reports a cleanup failure before starting a build that would lack space. The unchanged-input fast path skips this check.
+
 Before preflight, the script appends the standard user, Nix daemon, and NixOS profile directories to the inherited `PATH`. This allows a cron host with a stale generated `PATH` to find `nix` and `home-manager`. Inherited entries stay first for explicit overrides and tests.
 
 **Why**: nixos-unstable + home-manager unstable produce occasional breaking changes; running `home-manager switch` blind on update day means breakage shows up at the wrong moment. The watchdog finds it on a Sunday morning instead.
