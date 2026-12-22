@@ -17,6 +17,11 @@ let
       }
     else
       pkgs.neovide;
+  # Desktop launches need a login shell to find Neovide and its tools.
+  launcher = pkgs.writeScript "neovide-launch" ''
+    #!${pkgs.bash}/bin/bash -l
+    exec neovide "$@"
+  '';
 in
 {
   home.packages = [
@@ -28,7 +33,6 @@ in
   xdg.desktopEntries.neovide = {
     name = "Neovide";
     comment = "No Nonsense Neovim Client in Rust";
-    # login shell needed so GNOME can find nix-installed neovide and nvim.
     # We tried WINIT_X11_SCALE_FACTOR=randr to fix winit's unreliable
     # ScaleFactorChanged on monitor *disconnect* under X11, but `randr`
     # uses each output's true physical PPI (3840×2400 / 344×215 mm ≈
@@ -36,7 +40,7 @@ in
     # (2×) used by the rest of the system. Default mode reads Xft.dpi →
     # matches everything else; on monitor disconnect the scale may go
     # stale and a neovide restart is the workaround.
-    exec = ''bash -lc "neovide %F"'';
+    exec = "${launcher} %F";
     icon = "neovide";
     type = "Application";
     categories = [

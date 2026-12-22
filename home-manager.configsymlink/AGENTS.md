@@ -76,6 +76,8 @@ Activation helper for the cron backend. Reads existing crontab, strips any prior
 
 nixGL-wrapped neovide (GPU access on non-NixOS), font-copying activation (JetBrains Mono + Nerd Font + Source Code Pro for neovide's default fallback).
 
+The desktop entry passes `%F` as a separate argument to a login-shell script. Launching Neovide from the application menu restores the saved Neovim session. Opening selected files passes each path as one argument.
+
 Neovide 0.17.1 has a conditional source/vendor hash correction from upstream nixpkgs commit `2cc8df2292378410e3026c1bb4df5f56144a5425`. The broken package reused Skia's hash for both the Neovide source and Cargo dependencies, so Nix supplied Skia as the source and failed to find `Cargo.lock`. The correction applies only while version 0.17.1 has that incorrect source hash; fixed upstream packages pass through unchanged.
 
 ## nvim.nix
