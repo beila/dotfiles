@@ -55,7 +55,7 @@ Shared-skill symlinks: each entry points repo-relatively at `../../../.agents/sk
 The canonical instructions also load the optional workplace instructions
 described above.
 
-`hooks.json` calls `~/.claude/hooks/bash-gate.py` with its Codex output mode. `PreToolUse` retains steering, and `PermissionRequest` emits safe Codex approvals. The shared prose checker still runs after writes.
+`hooks.json` calls `~/.claude/hooks/bash-gate.py` with `BASH_GATE_CLIENT=codex` on Bash `PreToolUse` and `PermissionRequest`. The gate has zero custom rules and silently defers both events to Codex. The shared prose checker still runs after writes.
 
 Codex has no `say_ko` MCP or Stop-hook TTS. The rule-4 fallback (`요약:` paragraph) still applies but is text-only there. See `private-dotfiles/AGENTS.md` for tracked and ignored files in `codex.symlink/`.
 
