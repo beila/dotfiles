@@ -30,9 +30,8 @@ in
     pkgs.source-code-pro
   ];
 
-  xdg.desktopEntries.neovide = {
-    name = "Neovide";
-    comment = "No Nonsense Neovim Client in Rust";
+  xdg.dataFile."applications/neovide.desktop" = {
+    force = true;
     # We tried WINIT_X11_SCALE_FACTOR=randr to fix winit's unreliable
     # ScaleFactorChanged on monitor *disconnect* under X11, but `randr`
     # uses each output's true physical PPI (3840×2400 / 344×215 mm ≈
@@ -40,13 +39,16 @@ in
     # (2×) used by the rest of the system. Default mode reads Xft.dpi →
     # matches everything else; on monitor disconnect the scale may go
     # stale and a neovide restart is the workaround.
-    exec = "${launcher} %F";
-    icon = "neovide";
-    type = "Application";
-    categories = [
-      "Utility"
-      "TextEditor"
-    ];
+    source = pkgs.writeText "neovide.desktop" ''
+      [Desktop Entry]
+      Type=Application
+      Name=Neovide
+      Comment=No Nonsense Neovim Client in Rust
+      Exec=${launcher} %F
+      Icon=neovide
+      Terminal=false
+      Categories=Utility;TextEditor;
+    '';
   };
 
   # Copy nix-installed fonts to ~/.local/share/fonts so neovide's skia
