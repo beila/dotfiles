@@ -165,7 +165,7 @@ existing socket owned by that user. A reconnect therefore replaces the
 endpoint without changing the persistent shell's environment. The latest
 attachment to a remote session supplies its clipboard.
 
-**Firefox previews over `jc`.** Each attachment forwards one TCP port before
+**Firefox previews over `jc`.** Each attachment requests a default preview port before
 starting zmx. On the remote host, `~/.dotfiles/bin/jc-preview port` prints the
 session's default port. Bind the server to `127.0.0.1` on that port, then run
 `~/.dotfiles/bin/jc-preview` to print the URL for workstation Firefox. For a
@@ -174,11 +174,18 @@ forwards that port and prints its URL. Both ends use IPv4 loopback. The URL
 contains the workstation port, which can differ when a port is busy or Firefox
 restricts low ports.
 
-The workstation bridge asks the attachment's private OpenSSH master to create
-each listener. Repeated requests return the same URL during the attachment.
-Detaching closes the master and its active streams. Reconnecting restores
-the default forward for the same remote session. Run `jc-preview PORT` again
-for any additional service. Both hosts need the updated public dotfiles.
+On Linux, the workstation reserves each preview port until the local zmx
+shell exits. Detaching, losing SSH, or running `jc` again in that shell
+keeps the same URL for every requested port. The listener opens an SSH
+connection to the host on demand and can serve requests after `jc` exits.
+During a network outage, reload the same tab once the host and app are
+reachable and workstation SSH credentials are valid. Closing the local
+shell releases the ports and connections. If the helper cannot identify
+the local zmx process or the system lacks Linux process descriptors, it
+uses the attachment's SSH master for the lifetime of that connection.
+`bash bin/test_jc_preview_ssh.sh` checks the URL with a real zmx session,
+OpenSSH server and HTTP service on loopback. It detaches the terminal bridge,
+interrupts SSH, reloads the same URL, and checks that shell exit closes it.
 
 `clipboard-bridge copy [FILE...]` and `paste` choose the session socket in
 SSH zmx shells and the native desktop provider elsewhere. The server always

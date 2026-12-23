@@ -102,7 +102,7 @@ start_clipboard() {
     [[ $remote_socket =~ ^/tmp/dotfiles-clipboard-[0-9]+/[0-9a-f]+\.sock$ ]] || return 1
     clipboard_dir=$(mktemp -d /tmp/clipboard-bridge.XXXXXXXX) || return
     "$script_dir/clipboard-bridge" serve "$clipboard_dir/socket" \
-        --ssh-control "$clipboard_dir/ssh" &
+        --ssh-control "$clipboard_dir/ssh" --preview-host "$host" &
     clipboard_pid=$!
     for _ in {1..100}; do
         if [[ -S $clipboard_dir/socket ]]; then
@@ -121,7 +121,7 @@ start_clipboard() {
 remote_command="exec zmx attach $remote_q zsh -l"
 if start_clipboard; then
     ssh_control="$clipboard_dir/ssh"
-    # A browser stream can outlive the shell. Close the master when zmx exits.
+    # The clipboard and TUI forwards belong to this attachment.
     ssh -fMN "${ssh_options[@]}" "${clipboard_options[@]}" -S "$ssh_control" \
         -o ControlPersist=30 "$host" || exit $?
     ssh_options+=(-S "$ssh_control" -o ControlMaster=no -o ProxyCommand=false -o ClearAllForwardings=yes)

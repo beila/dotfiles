@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -152,6 +153,51 @@ class ClipboardBridgeTest(unittest.TestCase):
             request_operation(self.path, b"F", b"5173")
         self.run_bridge("copy", env=self.remote_env, data=b"still available")
         self.assertEqual(self.clipboard.read_bytes(), b"still available")
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
+    def test_shell_owned_preview_survives_disconnect(self):
+        from jc_preview import persistent_forward, process_stat
+
+        ready = self.directory / "online"
+        ssh = self.directory / "bin/ssh"
+        ssh.write_text('#!/bin/sh\ntest -e "$TEST_ONLINE" || exit 255\nexec cat\n')
+        ssh.chmod(0o755)
+
+        def echo(port):
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+                client.sendall(b"preview")
+                client.shutdown(socket.SHUT_WR)
+                return client.makefile("rb").read()
+
+        with subprocess.Popen(["sleep", "30"]) as shell, socket.socket() as busy:
+            try:
+                busy.bind(("127.0.0.1", 0))
+                remote = busy.getsockname()[1]
+                owner = shell.pid, process_stat(shell.pid)[1]
+                with patch.dict(os.environ, {**self.env, "TEST_ONLINE": str(ready)}):
+                    port = persistent_forward("preview-test", owner, remote)
+                    self.assertNotEqual(port, remote)
+                    ready.touch()
+                    self.assertEqual(echo(port), b"preview")
+                    ready.unlink()
+                    try:
+                        self.assertEqual(echo(port), b"")
+                    except ConnectionResetError:
+                        pass
+                    busy.close()
+                    self.assertEqual(persistent_forward("preview-test", owner, remote), port)
+                    ready.touch()
+                    self.assertEqual(echo(port), b"preview")
+            finally:
+                shell.terminate()
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    time.sleep(0.02)
+            except ConnectionRefusedError:
+                break
+        else:
+            self.fail("preview listener survived the local shell")
 
     def test_native_and_remote_bytes(self):
         text = "한글 and spaces\nsecond line\n\n".encode()

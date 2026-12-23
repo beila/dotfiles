@@ -11,6 +11,7 @@ import socketserver
 import stat
 import subprocess
 import sys
+from functools import cache, partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -253,10 +254,8 @@ class ClipboardRequest(socketserver.BaseRequestHandler):
                 if not re.fullmatch(rb"[0-9]{1,5}", data) or not 1 <= int(data) <= 65535:
                     raise ValueError("expected a remote TCP port from 1 to 65535")
                 port = int(data)
-                ports = self.server.preview_ports
-                if port not in ports:
-                    ports[port] = forward_preview(self.server.ssh_control, port)
-                result = f"http://127.0.0.1:{ports[port]}/".encode()
+                local = self.server.preview_port(port)
+                result = f"http://127.0.0.1:{local}/".encode()
             elif operation == b"O":
                 open_web_url(data)
                 result = b""
@@ -286,6 +285,7 @@ def main():
     serve = commands.add_parser("serve", help="serve the native clipboard on a Unix socket")
     serve.add_argument("socket")
     serve.add_argument("--ssh-control", help="use the attachment's SSH master for previews")
+    serve.add_argument("--preview-host", help="keep preview ports for this host until the local zmx shell exits")
     commands.add_parser("active", help="check whether this shell uses a forwarded clipboard")
     route = commands.add_parser("forward-route", help="publish a forwarded TUI socket")
     route.add_argument("session")
@@ -318,7 +318,12 @@ def main():
         os.umask(0o077)
         with socketserver.UnixStreamServer(args.socket, ClipboardRequest) as server:
             server.ssh_control = args.ssh_control
-            server.preview_ports = {}
+            server.preview_port = cache(partial(forward_preview, args.ssh_control))
+            if args.preview_host:
+                from jc_preview import persistent_forward, shell_owner
+                owner = shell_owner()
+                if owner:
+                    server.preview_port = partial(persistent_forward, args.preview_host, owner)
             try:
                 server.serve_forever()
             finally:

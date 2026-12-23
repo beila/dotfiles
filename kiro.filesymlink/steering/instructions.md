@@ -39,5 +39,5 @@ if it exists. Follow its additional instructions for workplace tasks.
     - Keep the main turn short: brief the subagent, state the status, and end the turn. Check and relay the result when the subagent reports.
     - Short lookups and small edits can stay in the main session.
 13. **Share remote previews through `jc`.** When serving a preview for the user from a remote `jc` session, bind the server to `127.0.0.1`. Use `~/.dotfiles/bin/jc-preview port` to choose the server port, or use the port of an existing server.
-    - Run `~/.dotfiles/bin/jc-preview PORT` in that session and give the user the exact workstation URL it prints. Append the preview path if needed. Firefox can open that URL while `jc` is connected.
-    - After a reconnect, run the helper again before sharing a link. If it fails, report the error.
+    - Run `~/.dotfiles/bin/jc-preview PORT` in that session and give the user the exact workstation URL it prints. Append the preview path if needed. On Linux, the URL stays available for the lifetime of the local zmx shell. Firefox can reload it when the remote host and server are reachable.
+    - A new local shell needs a new URL from the helper. If the helper fails, report the error.
