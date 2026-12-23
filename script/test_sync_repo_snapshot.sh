@@ -2,7 +2,7 @@
 set -euo pipefail
 
 sync_repo=$(cd "$(dirname "$0")" && pwd)/sync_repo
-test_root=$(mktemp -d /tmp/sync_repo_snapshot.XXXXXX)
+test_root=$(mktemp -d "${TMPDIR:-/tmp}/sync_repo_snapshot.XXXXXX")
 trap 'rm -rf -- "$test_root"' EXIT
 cd "$test_root"
 export JJ_CONFIG="$test_root/jj.toml" XDG_STATE_HOME="$test_root/state"
@@ -55,6 +55,13 @@ if [[ $1 = new && ${SNAPSHOT_TEST_LOCK_NEW:-0} = 1 ]]; then
 fi
 if [[ $1 = new && ${SNAPSHOT_TEST_EDIT_NEW:-0} = 1 ]]; then
     printf 'concurrent edit\n' >working-file
+fi
+if [[ $1 = new && -n ${SNAPSHOT_TEST_MARKER_NEW:-} ]]; then
+    mkdir -p -- "$SNAPSHOT_TEST_MARKER_NEW"
+fi
+if [[ $1 = workspace && $2 = update-stale && -n ${SNAPSHOT_TEST_UPDATE_REV:-} ]]; then
+    "$SNAPSHOT_TEST_JJ" "$@" || exit $?
+    exec "$SNAPSHOT_TEST_JJ" --ignore-working-copy log --no-graph -r @ -T commit_id >"$SNAPSHOT_TEST_UPDATE_REV"
 fi
 if [[ $1 = new && ${SNAPSHOT_TEST_MOVE_NEW:-0} = 1 ]]; then
     "$SNAPSHOT_TEST_JJ" new sibling -m 'other work' || exit 1
@@ -185,3 +192,97 @@ expect_log moved-workspace '\[ERROR\].*SNAPSHOT-FAIL jj new'
 [[ $(jj file show -r "$before_move" pending-file) = 'pending elsewhere' ]] || fail 'lost pending work'
 diff -u "$test_root/before-move" <(refs)
 echo 'PASS: snapshot failures, divergent snapshots, concurrent edits, and remote discovery'
+
+marker_blocked() {
+    local name=$1 rc=0
+    sync_run "$name" || rc=$?
+    if [[ $rc != 1 ]]; then
+        git --git-dir="$remote" diff --name-status "$base" main >&2
+        fail "$name exited $rc"
+    fi
+    expect_log "$name" 'SNAPSHOT-FAIL.*instapaper-picker/\.git'
+    [[ $(cat "$article") = edited ]] || fail "$name changed the hidden file"
+    [[ $(cat outside) = pending ]] || fail "$name lost the other edit"
+    [[ -d $marker ]] || fail "$name removed the marker"
+    [[ ! -s $SNAPSHOT_TEST_TRACE ]] || fail "$name reached remote discovery"
+    diff -u "$test_root/marker-refs" <(refs)
+}
+
+test_empty_marker() (
+    local remote="$test_root/marker.git" base marker article pending update_rev tip parent
+    export SNAPSHOT_TEST_TRACE="$test_root/marker.trace"
+    cd "$test_root"
+    git init -q --bare -b main "$remote"
+    jj git init --colocate marker-repo
+    cd marker-repo
+    jj git remote add origin "$remote"
+    jj config set --repo sync.remote-bookmark main@origin
+    jj config set --repo sync.snapshot-url "$remote"
+    marker=instapaper-picker/.git
+    article=$'instapaper-picker/archive/first\narticle'
+    mkdir -p instapaper-picker/archive nested/subdir gitfile retired
+    printf 'original\n' >"$article"
+    touch outside retired/remove-me nested/subdir/tracked gitfile/tracked
+    jj describe -m base
+    jj new -m 'pending work'
+    base=$(jj log --no-graph -r @- -T commit_id)
+    git push -q "$remote" "$base:refs/heads/main" "$base:refs/heads/testhost/default"
+    refs >"$test_root/marker-refs"
+    pending=$(jj log --no-graph -r @ -T change_id)
+
+    printf 'pending\n' >outside
+    printf 'edited\n' >"$article"
+    rm retired/remove-me
+    mkdir "$marker" retired/.git
+    SNAPSHOT_TEST_UPDATE_REV="$test_root/update-rev" marker_blocked marker-present
+    update_rev=$(cat "$test_root/update-rev")
+    [[ $(git show "$base:$article") = original ]] || fail 'article missing from the base'
+    [[ $(git show "$update_rev:outside") = pending ]] || fail 'missing update-stale snapshot'
+    [[ -z $(git ls-tree "$update_rev" -- "$article") ]] || fail 'update-stale still sees the hidden file'
+    [[ $(jj --ignore-working-copy log --no-graph -r @ -T change_id) = "$pending" ]] || fail 'finalized the masked change'
+    marker_blocked marker-still-present
+
+    rmdir "$marker"
+    git init -q nested
+    mkdir nested/subdir/.git
+    git init -q --separate-git-dir="$test_root/inner.git" gitfile
+    sync_run marker-cleared
+    tip=$(git --git-dir="$remote" rev-parse main)
+    [[ $(git --git-dir="$remote" rev-parse "$tip^") = "$base" ]] || fail 'published an intermediate deletion'
+    [[ $(git --git-dir="$remote" show "$tip:$article") = edited ]] || fail 'lost the hidden edit on recovery'
+    [[ $(git --git-dir="$remote" show "$tip:outside") = pending ]] || fail 'lost the other edit on recovery'
+    [[ $(git --git-dir="$remote" ls-tree "$tip" -- retired nested gitfile) = '' ]] || fail 'lost a legitimate removal'
+    [[ -f nested/.git/HEAD && -f nested/subdir/tracked && -f gitfile/.git && -f gitfile/tracked ]] || fail 'changed a nested repository'
+    [[ $(git --git-dir="$remote" rev-parse testhost/default) = "$tip" ]] || fail 'wrong recovered workspace snapshot'
+    echo 'PASS: update-stale phantom deletions, recovery, real removal and nested Git repository'
+
+    jj workspace add --no-colocate --name linked -r @- "$test_root/linked"
+    cd "$test_root/linked"
+    mkdir .git
+    base=$tip
+    refs >"$test_root/marker-refs"
+    : >"$SNAPSHOT_TEST_TRACE"
+    printf 'another edit\n' >linked-file
+    pending=$(jj log --no-graph -r @ -T change_id)
+    SNAPSHOT_TEST_MARKER_NEW=$marker marker_blocked marker-at-new
+    [[ $(jj --ignore-working-copy log --no-graph -r @ -T change_id) = "$pending" ]] || fail 'jj new finalized the deletions'
+    rmdir "$marker"
+    sync_run marker-race-cleared
+    tip=$(git --git-dir="$remote" rev-parse testhost/linked)
+    [[ $(git --git-dir="$remote" rev-parse "$tip^") = "$base" ]] || fail 'race published an intermediate deletion'
+    [[ $(git --git-dir="$remote" show "$tip:linked-file") = 'another edit' ]] || fail 'lost the linked edit'
+    [[ $(git --git-dir="$remote" show "$tip:$article") = edited ]] || fail 'race published the deletions'
+    [[ $(git --git-dir="$remote" rev-parse main) = "$tip" ]] || fail 'wrong main after the race'
+    echo 'PASS: jj new marker race and recovery in a linked workspace'
+
+    # Resume at an empty child after another command finalized the deletions.
+    refs >"$test_root/marker-refs"
+    : >"$SNAPSHOT_TEST_TRACE"
+    mkdir "$marker"
+    jj new
+    parent=$(jj --ignore-working-copy log -r @- --no-graph -T commit_id)
+    marker_blocked marker-parent
+    [[ $(jj --ignore-working-copy log -r @- --no-graph -T commit_id) = "$parent" ]] || fail 'rewrote the masked parent'
+    echo 'PASS: resumed sync blocks an already finalized parent while the marker exists'
+)
+test_empty_marker

@@ -40,7 +40,7 @@ cd "$1" || {
 # any other plain-git repo. We don't sync those — converting a repo to jj
 # (`jj git init --colocate`) is the explicit opt-in. No log line: matches the
 # "no sync config" early-exit below in spirit (don't notify on no-ops).
-jj --ignore-working-copy root &>/dev/null || exit 0
+WORKSPACE_ROOT=$(jj --ignore-working-copy root 2>/dev/null) || exit 0
 
 # Per-repository kill switch. This must be checked with --ignore-working-copy
 # before any ordinary jj command: even read-looking commands snapshot @ and
@@ -452,12 +452,11 @@ transfer_cmd() {
 # lock held. JJ_SERIALIZED_LOCK_HELD=1 is exported, so a jj command in the hook does not
 # wait for that lock. The caller decides whether a failure stops the run.
 run_sync_hook() {
-    local name=$1 cmd root err rc
+    local name=$1 cmd err rc
     cmd=$(jj --ignore-working-copy config get "sync.$name" 2>/dev/null) || return 0
     [ -n "$cmd" ] || return 0
-    root=$(jj --ignore-working-copy root 2>/dev/null) || root=$PWD
     err=$(mktemp "/tmp/sync_repo_err.XXXXXX") || return 1
-    (cd "$root" && run_without_lock timeout --kill-after=10 "$SYNC_REPO_CMD_TIMEOUT" sh -c "$cmd") \
+    (cd "$WORKSPACE_ROOT" && run_without_lock timeout --kill-after=10 "$SYNC_REPO_CMD_TIMEOUT" sh -c "$cmd") \
         >/dev/null 2>"$err"
     rc=$?
     if [ $rc -ne 0 ]; then
@@ -501,8 +500,19 @@ run_home_template() {
 #   PUSH_REV, GIT_DIR, WORKSPACE_NAME, SNAPSHOT_URL, SYNC_BM, SYNC_REMOTE,
 #   MACHINE_NAME, DOTFILES_ROOT, SYNC_REPO_CMD_TIMEOUT.
 
+report_snapshot_failure() {
+    local command=$1 rc=$2 output=$3 line
+    log ERROR "SNAPSHOT-FAIL jj $command (rc=$rc): $(_summarize_stderr /dev/stdin <<<"$output")"
+    if [[ -n $output ]]; then
+        while IFS= read -r line; do
+            log DEBUG "  $line"
+        done <<<"$output"
+        printf '%s\n' "$output" >&2
+    fi
+}
+
 run_snapshot_jj() {
-    local err rc line
+    local err rc
     err=$(mktemp "/tmp/sync_repo_err.XXXXXX") || {
         log ERROR "SNAPSHOT-FAIL jj $1: cannot create a diagnostic file"
         return 1
@@ -510,11 +520,7 @@ run_snapshot_jj() {
     jj "$@" 2>"$err"
     rc=$?
     if [ "$rc" -ne 0 ]; then
-        log ERROR "SNAPSHOT-FAIL jj $1 (rc=$rc): $(_summarize_stderr "$err")"
-        while IFS= read -r line; do
-            log DEBUG "  $line"
-        done <"$err"
-        cat "$err" >&2
+        report_snapshot_failure "$1" "$rc" "$(<"$err")"
     elif [ "$1" = log ]; then
         report_refused_snapshots "$err"
     else
@@ -524,13 +530,80 @@ run_snapshot_jj() {
     return "$rc"
 }
 
-# Use the parent that jj new actually snapshots. Keep the change ID to follow later ancestor rewrites.
+empty_directory() (
+    [[ -r $1 && -x $1 ]] || return 1
+    shopt -s dotglob nullglob
+    local -a entries=("$1"/*)
+    [[ ${#entries[@]} = 0 ]]
+)
+
+# Cache the tree differences. A marker can change between checks of the same commit.
+snapshot_diff_commit=
+snapshot_removed_paths=()
+check_snapshot_removals() {
+    local commit=$1 path dir rest marker
+    if [[ $commit != "$snapshot_diff_commit" ]]; then
+        # An interrupted sync can leave the candidate at @- instead of @.
+        mapfile -d '' -t snapshot_removed_paths < <(
+            "$GIT" --git-dir="$GIT_DIR" log --no-walk --format= --diff-merges=separate \
+                --no-renames --no-relative --diff-filter=D --name-only -z "$commit" "$commit^@" --
+        )
+        if ! wait "$!"; then
+            log ERROR "SNAPSHOT-FAIL cannot read deletions for $commit"
+            return 1
+        fi
+        snapshot_diff_commit=$commit
+    fi
+    for path in "${snapshot_removed_paths[@]}"; do
+        [[ -f $WORKSPACE_ROOT/$path || -L $WORKSPACE_ROOT/$path ]] || continue
+        dir=$WORKSPACE_ROOT
+        rest=$path
+        while [[ $rest = */* ]]; do
+            dir=$dir/${rest%%/*}
+            rest=${rest#*/}
+            [[ -L $dir || -e $dir/.jj/repo ]] && break
+            marker=$dir/.git
+            [[ -e $marker || -L $marker ]] || continue
+            if [[ -d $marker && ! -L $marker && ! -e $marker/HEAD ]] && empty_directory "$marker"; then
+                log ERROR "SNAPSHOT-FAIL empty $(printf %q "$marker") hides a file marked as deleted: $(printf %q "$path")"
+                return 1
+            fi
+            break
+        done
+    done
+    return 0
+}
+
+# jj new takes another snapshot before it evaluates its parent revset.
+new_checked_snapshot() {
+    local commit=$1 change=$2 output rc updated
+    output=$(jj new "exactly(@ & commit_id($commit), 1)" 2>&1)
+    rc=$?
+    if [[ $rc = 0 ]]; then
+        printf '%s\n' "$output" >&2
+        return 0
+    fi
+    updated=$(jj --ignore-working-copy log --no-graph \
+        -r "(@ & change_id($change)) ~ commit_id($commit)" -T commit_id) || updated=
+    if [[ -z $updated ]]; then
+        report_snapshot_failure new "$rc" "$output"
+        return "$rc"
+    fi
+    check_snapshot_removals "$updated" || return 1
+    run_snapshot_jj new "exactly(@ & commit_id($updated), 1)"
+}
+
+# Keep the change ID to follow later ancestor rewrites.
 snapshot_at_to_push_rev() {
     local at_info change_id is_empty is_merge parent_change_id commit_id msg
-    at_info=$(run_snapshot_jj log -r @ --no-graph -T 'change_id ++ "|" ++ if(empty, "1", "0") ++ "|" ++ if(parents.len() > 1, "1", "0") ++ "|" ++ parents.map(|p| p.change_id()).join(",")') || return 1
-    IFS='|' read -r change_id is_empty is_merge parent_change_id <<<"$at_info"
+    at_info=$(run_snapshot_jj log -r @ --no-graph -T '
+        commit_id ++ "|" ++ change_id ++ "|" ++ if(empty, "1", "0") ++ "|" ++
+        if(parents.len() > 1, "1", "0") ++ "|" ++ parents.map(|p| p.change_id()).join(",")
+    ') || return 1
+    IFS='|' read -r commit_id change_id is_empty is_merge parent_change_id <<<"$at_info"
+    check_snapshot_removals "$commit_id" || return 1
     if [ "$is_empty" = "0" ] || [ "$is_merge" = "1" ]; then
-        run_snapshot_jj new "exactly(@ & change_id($change_id), 1)" || return 1
+        new_checked_snapshot "$commit_id" "$change_id" || return 1
         commit_id=$(run_snapshot_jj log --ignore-working-copy --no-graph \
             -r "exactly(@- & change_id($change_id), 1)" -T 'if(!empty && !description, commit_id)') || return 1
         if [ -n "$commit_id" ]; then
@@ -1521,6 +1594,8 @@ step_forget_snapshot_tracking_refs
 
 SYNC_PHASE=workspace-update
 jj workspace update-stale 2>/dev/null || true
+checked_at=$(run_snapshot_jj log --ignore-working-copy --no-graph -r @ -T commit_id) || exit 1
+check_snapshot_removals "$checked_at" || exit 1
 
 SYNC_PHASE=pre-snapshot
 if ! run_sync_hook pre-snapshot; then

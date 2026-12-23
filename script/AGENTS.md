@@ -120,16 +120,25 @@ The same repair published the reorganized `build` bookmark after checking its
 previous changes in `bitt`'s rewrite history. Both local and remote tips were saved
 under `electra/sync-recovery-20261106/` before either shared bookmark changed.
 
-Under the local-state lock, `jj log -r @` takes the required working-copy snapshot and reads its change ID and parents together.
+An empty nested `.git` directory can hide tracked files from jj while they remain on disk.
+In hjdocs, `jj workspace update-stale` recorded 7,518 such deletions during a local Codex session.
+After the workspace update, `sync_repo` checks the Git tree differences for `@` and its immediate parents under the local-state lock.
+It examines only paths marked as deleted. A file still present beneath an empty nested marker stops the run before description or publication.
+`SNAPSHOT-FAIL` identifies the marker and an affected path. Once the marker clears, jj takes a fresh snapshot using the repository's tracking rules.
+Actual removals and directories managed by nested repositories remain eligible for sync.
+If another command already finalized the deletion, the live marker also blocks publication of that parent.
+Review such a parent before the marker clears. Its history alone cannot identify a phantom deletion.
+
+Under the local-state lock, `jj log -r @` takes the required working-copy snapshot and reads its commit ID, change ID and parents together.
 Its size-limit warnings produce `REFUSED-SNAPSHOT` for the skipped files.
-`jj new` requires the saved change at `@` and includes edits made to that change before the command runs. A switch to another change stops the snapshot.
+`jj new` requires the checked commit at `@`. If its own snapshot includes a concurrent edit to the same change, `sync_repo` checks that version and retries once. A switch to another change stops the snapshot.
 If the resulting parent is nonempty and undescribed, `commit-msg` reads its exact commit ID. `jj describe` checks that the commit is still the workspace parent.
-If this command, `jj new`, `commit-msg`, or the required `jj describe` fails, the script logs `SNAPSHOT-FAIL` at ERROR and exits 1 before remote discovery or transfer.
+An unrecovered failure during snapshot preparation logs `SNAPSHOT-FAIL` at ERROR and exits 1 before remote discovery or transfer.
 An interrupted `jj describe` can leave two versions of the saved change. A workspace backup selects the version at the working-copy parent, including rewrites from describing its ancestors.
 If the parent has moved, the saved change must identify one commit before transfer can start.
 Both bookmark modes use `jj --ignore-working-copy git remote list` to read the configured remote names.
 A missing remote produces an INFO skip. A failed list or URL lookup produces `REMOTE-LIST-FAIL`.
-Run `bash script/test_sync_repo_snapshot.sh` for the locked-index, concurrent-edit, divergent-snapshot and remote discovery cases.
+Run `bash script/test_sync_repo_snapshot.sh` for empty-marker recovery, locked indexes, concurrent edits, divergent snapshots and remote discovery.
 
 **With no push target configured**, the health check and `jj workspace update-stale` still precede the required snapshot.
 `snapshot_at_to_push_rev` finalizes WIP and `step_describe_local_chain` handles older descriptions before `NO-SYNC-CONFIG` at INFO and exit 0.
