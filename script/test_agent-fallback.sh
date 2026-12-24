@@ -68,8 +68,10 @@ selected=$(run_fallback)
 [ "$selected" = codex ] || { echo "generic auth prose must not defer Codex" >&2; exit 1; }
 [ "$(cat "$tmp/calls")" = codex ] || exit 1
 
+# The fake Codex writes its answer to the file after -o, as the real CLI does.
+codex_answer='out=""; for arg in "$@"; do [ "$previous" = -o ] && out=$arg; previous=$arg; done'
 : > "$tmp/calls"
-make_agent codex 'printf "%s\n" "$*" > "${AGENT_TEST_ARGS:?}"; echo "generated"; exit 0'
+make_agent codex 'printf "%s\n" "$*" > "${AGENT_TEST_ARGS:?}"; previous=""; '"$codex_answer"'; echo "generated" > "$out"; exit 0'
 make_agent claude 'echo "must not run" >&2; exit 2'
 selected=$(run_fallback)
 [ "$selected" = codex ] || exit 1
@@ -134,6 +136,39 @@ run_fallback \
 [ "$?" -eq 1 ] || exit 1
 rg -q "Test generation failed: caller: codex: result validation failed" "$tmp/logs"
 ! rg -q "Midway session expired" "$tmp/logs" || exit 1
+
+# A text task gets the next agent after an empty answer with exit status 0.
+: > "$tmp/calls"
+make_agent codex 'echo "this conversation cannot be continued" >&2; exit 0'
+make_agent claude 'printf "  \n"; exit 0'
+make_agent kiro 'echo "generated"; exit 0'
+selected=$(run_fallback --mode text)
+[ "$selected" = kiro ] || { echo "expected kiro after empty answers, got $selected" >&2; exit 1; }
+[ "$(tr '\n' ' ' < "$tmp/calls")" = "codex claude kiro " ] || exit 1
+[ "$(cut -f1 "$tmp/output/agent-fallback-errors.tsv" | tr '\n' ' ')" = "codex claude " ] || exit 1
+rg -q "returned an empty answer" "$tmp/output/agent-fallback-errors.tsv" || exit 1
+
+: > "$tmp/calls"
+make_agent kiro 'exit 0'
+run_fallback --mode text >/dev/null 2>"$tmp/error"
+[ "$?" -eq 1 ] || { echo "empty answers from all agents must fail" >&2; exit 1; }
+rg -q "kiro: returned an empty answer" "$tmp/logs" || exit 1
+
+# A full task writes its result in files. The caller examines them.
+: > "$tmp/calls"
+make_agent codex 'exit 0'
+selected=$(run_fallback)
+[ "$selected" = codex ] || { echo "a full task must keep Codex, got $selected" >&2; exit 1; }
+[ "$(cat "$tmp/calls")" = codex ] || exit 1
+
+: > "$tmp/calls"
+make_agent codex 'sleep 30'
+make_agent claude 'echo "{\"code\":\"conversation_blocked\"}" >&2; exit 1'
+make_agent kiro 'echo "generated"; exit 0'
+selected=$(run_fallback --timeout 1)
+[ "$selected" = kiro ] || { echo "expected kiro after a timeout and a block, got $selected" >&2; exit 1; }
+[ "$(tr '\n' ' ' < "$tmp/calls")" = "codex claude kiro " ] || exit 1
+rg -q "conversation_blocked" "$tmp/output/agent-fallback-errors.tsv" || exit 1
 
 report_error "request 123456 failed" >/dev/null 2>&1
 [ "$?" -eq 1 ] || exit 1

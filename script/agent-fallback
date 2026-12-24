@@ -346,6 +346,13 @@ for agent in codex claude kiro; do
             continue
         fi
         rm -f "$combined"
+        # A text task has no result other than the answer. An agent can exit
+        # with status 0 after a policy block and give no answer.
+        if [ "$mode" = text ] && ! grep -q '[^[:space:]]' "$output"; then
+            printf '%s\t%s\n' "$agent" "returned an empty answer" >> "$failure_file"
+            log WARN "$task_name agent=$agent failed: empty answer"
+            continue
+        fi
         log INFO "$task_name agent=$agent succeeded"
         cp "$failure_file" "$failure_export"
         printf '%s\n' "$agent"
