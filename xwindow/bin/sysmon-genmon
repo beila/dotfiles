@@ -20,12 +20,12 @@ LEN=$(( CELLS * 2 ))  # 30 samples × 20s = 10 minutes
 # A single saturated CPU is easy to miss in the package-wide average. Mark
 # logical CPUs that stay this busy across one full polling interval.
 CORE_WARN_PCT=80
-# Outage samples use one dot above the baseline of traffic bars.
 NO_DATA=-1
-NET_OFFLINE=-2
+# Old -2 values include limited connectivity. They render as missing samples.
+NET_OFFLINE=-3
 OFFLINE_COLOR="#ff79c6"
-OFFLINE_LEFT_BITS=0x04   # dot 3
-OFFLINE_RIGHT_BITS=0x20  # dot 6
+OFFLINE_LEFT_BITS=0x41   # dots 1 and 7
+OFFLINE_RIGHT_BITS=0x88  # dots 4 and 8
 
 # Braille pair lookup. Index = L*5 + R, where L,R ∈ 0..4 (dot height per side).
 # Generated from L bits {0,0x40,0x44,0x46,0x47} + R bits {0,0x80,0xA0,0xB0,0xB8}
@@ -45,7 +45,6 @@ BRAILLE_RIGHT_BITS=(0 0x80 0xA0 0xB0 0xB8)
 # idle/trickle activity stays distinguishable from "no data".
 height() {
     local pct=$1 idx
-    (( pct == NET_OFFLINE )) && { echo 1; return; }
     (( pct < 0 )) && { echo 0; return; }
     (( pct > 100 )) && pct=100
     idx=$(( (pct * 4 + 50) / 100 ))
@@ -199,10 +198,12 @@ fi
 connectivity=$(network_connectivity)
 net_sample=$net_pct
 case $connectivity in
-    limited|portal|none)
+    none)
         net_sample=$NET_OFFLINE
-        net_status="offline ($connectivity)"
+        net_status="offline (NetworkManager: no network)"
         ;;
+    limited) net_status="internet unverified (NetworkManager: limited)" ;;
+    portal) net_status="captive portal (NetworkManager)" ;;
     full) net_status="online" ;;
     *)    net_status="unknown" ;;
 esac

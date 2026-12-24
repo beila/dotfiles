@@ -38,26 +38,38 @@ online=$(run_sample full online)
 [[ $online == *"Net:  online"* ]]
 [[ $online != *"#ff79c6"* ]]
 
-for state in limited portal none; do
-    offline=$(run_sample "$state" "offline-$state")
-    [[ $offline == *"Net:  offline ($state)"* ]]
-    [[ $offline == *"#ff79c6"* ]]
-    [[ $offline == *"<span color='#ff79c6'>⠠</span>"* ]]
-done
+limited=$(run_sample limited limited)
+if [[ $limited != *"Net:  internet unverified (NetworkManager: limited)"* || $limited == *"#ff79c6"* ]]; then
+    printf 'Limited connectivity must show traffic without an outage marker.\n' >&2
+    printf '%s\n' "$limited" | rg '^Net:' >&2
+    exit 1
+fi
 
-run_sample limited paired >/dev/null
-paired=$(run_sample limited paired)
-[[ $paired == *"<span color='#ff79c6'>⠤</span>"* ]]
+portal=$(run_sample portal portal)
+[[ $portal == *"Net:  captive portal (NetworkManager)"* ]]
+[[ $portal != *"#ff79c6"* ]]
+
+offline=$(run_sample none offline)
+[[ $offline == *"Net:  offline (NetworkManager: no network)"* ]]
+[[ $offline == *"<span color='#ff79c6'>⢈</span>"* ]]
+
+paired=$(run_sample none offline)
+[[ $paired == *"<span color='#ff79c6'>⣉</span>"* ]]
 
 unknown=$(run_sample unknown unknown)
 [[ $unknown == *"Net:  unknown"* ]]
 [[ $unknown != *"#ff79c6"* ]]
 
 run_sample full transient >/dev/null
-run_sample limited transient >/dev/null
+run_sample none transient >/dev/null
 recovered=$(run_sample full transient)
 [[ $recovered == *"Net:  online"* ]]
 [[ $recovered == *"#ff79c6"* ]]
+
+mkdir -p "$TMP/legacy"
+printf 'net -2 -2\n' > "$TMP/legacy/history"
+legacy=$(run_sample limited legacy)
+[[ $legacy != *"#ff79c6"* ]]
 
 # Disk space: the graph appears only while free space is below 1 GiB.
 plenty=$(run_sample full disk-plenty)
