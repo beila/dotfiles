@@ -20,13 +20,12 @@ LEN=$(( CELLS * 2 ))  # 30 samples × 20s = 10 minutes
 # A single saturated CPU is easy to miss in the package-wide average. Mark
 # logical CPUs that stay this busy across one full polling interval.
 CORE_WARN_PCT=80
-# History sentinels. Outages keep one column per sample but use only the top
-# and bottom dots, so their shape cannot be confused with a contiguous traffic bar.
+# Outage samples use one dot above the baseline of traffic bars.
 NO_DATA=-1
 NET_OFFLINE=-2
 OFFLINE_COLOR="#ff79c6"
-OFFLINE_LEFT_BITS=0x41   # dots 1 + 7
-OFFLINE_RIGHT_BITS=0x88  # dots 4 + 8
+OFFLINE_LEFT_BITS=0x04   # dot 3
+OFFLINE_RIGHT_BITS=0x20  # dot 6
 
 # Braille pair lookup. Index = L*5 + R, where L,R ∈ 0..4 (dot height per side).
 # Generated from L bits {0,0x40,0x44,0x46,0x47} + R bits {0,0x80,0xA0,0xB0,0xB8}
@@ -75,9 +74,7 @@ severity() {
     fi
 }
 
-# Render a single braille cell from two samples + inv flag, coloured by the
-# worse of the two severities (max). Outage columns use non-contiguous endpoint
-# dots; normal columns still use the contiguous height lookup.
+# Render two samples in one Braille cell. An outage sets the color of the cell.
 color_pair() {
     local l=$1 r=$2 inv=${3:-0}
     local lh rh sl sr sev color glyph left_bits right_bits escaped

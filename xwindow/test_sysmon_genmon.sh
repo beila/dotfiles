@@ -42,12 +42,12 @@ for state in limited portal none; do
     offline=$(run_sample "$state" "offline-$state")
     [[ $offline == *"Net:  offline ($state)"* ]]
     [[ $offline == *"#ff79c6"* ]]
-    [[ $offline == *"<span color='#ff79c6'>⢈</span>"* ]]
+    [[ $offline == *"<span color='#ff79c6'>⠠</span>"* ]]
 done
 
 run_sample limited paired >/dev/null
 paired=$(run_sample limited paired)
-[[ $paired == *"<span color='#ff79c6'>⣉</span>"* ]]
+[[ $paired == *"<span color='#ff79c6'>⠤</span>"* ]]
 
 unknown=$(run_sample unknown unknown)
 [[ $unknown == *"Net:  unknown"* ]]
