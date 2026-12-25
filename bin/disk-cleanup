@@ -292,16 +292,23 @@ def ignored_build_command(path, env):
                                  env=env, capture_output=True, check=True)
         if tracked.stdout:
             return None
-    return [*git, "clean", "-fdX", "--", relative]
+    # With -X, Git can remove an ignored parent. Use -x with the verified literal path.
+    return [*git, "clean", "-fdx", "--", relative]
 
 
 def clean_build(path, expected, env, _deficit, target):
-    if build_stamp(path, mount_points()) == expected:
+    try:
+        if build_stamp(path, mount_points()) != expected:
+            return False
         command = ignored_build_command(path, env)
-        if command and space(path)[1] < target:
-            subprocess.run(command, env=env, stdin=subprocess.DEVNULL, check=True)
-            return expected.has_file_data and not path.exists()
-    return False
+        if not command or space(path)[1] >= target:
+            return False
+    except FileNotFoundError as error:
+        if error.filename and Path(error.filename).is_relative_to(path):
+            return False
+        raise
+    subprocess.run(command, env=env, stdin=subprocess.DEVNULL, check=True)
+    return expected.has_file_data and not path.exists()
 
 
 def build_actions(device):

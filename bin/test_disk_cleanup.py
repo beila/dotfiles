@@ -152,6 +152,37 @@ class PressureTests(unittest.TestCase):
         with patch.object(cleanup, "space", return_value=(100, 5)), patch.object(cleanup, "report"):
             self.assertFalse(cleanup.collect("/", [], 10, 20, False))
 
+    def test_vanished_build_is_skipped_and_cleanup_reaches_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            build = home / "build"
+            build.mkdir()
+            stamp = cleanup.build_stamp(build, set())
+            build.rmdir()
+            free = 5
+
+            def recover(deficit, target):
+                nonlocal free
+                free += deficit
+
+            actions = [("missing build", lambda *args: cleanup.clean_build(build, stamp, {}, *args)),
+                       ("next cleaner", recover)]
+            with patch.object(cleanup, "space", side_effect=lambda _: (100, free)), \
+                    patch.object(cleanup, "report") as report:
+                self.assertTrue(cleanup.collect(home, actions, 10, 20, False, automatic=True))
+            self.assertEqual(20, free)
+            self.assertFalse(any(call.kwargs.get("error") for call in report.call_args_list))
+
+    def test_missing_git_during_build_revalidation_is_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            build.mkdir()
+            stamp = cleanup.build_stamp(build, set())
+            missing_git = FileNotFoundError(2, "No such file or directory", "git")
+            with patch.object(cleanup, "ignored_build_command", side_effect=missing_git), \
+                    self.assertRaises(FileNotFoundError):
+                cleanup.clean_build(build, stamp, {}, 1, 20)
+
     def test_selected_device_only_and_duplicate_paths(self):
         root = Path("/tmp")
         other = Path("/dev/shm")
@@ -214,6 +245,26 @@ class PressureTests(unittest.TestCase):
             self.assertFalse(oldest.exists())
             for saved in (newest, tracked, outside, a / "build_keep", nested):
                 self.assertTrue((saved / "object").exists())
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("fd"), "needs Git and fd")
+    def test_clean_build_preserves_siblings_under_an_ignored_ancestor(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, GIT_CONFIG_GLOBAL=os.devnull):
+            home = Path(tmp)
+            subprocess.run(["git", "init", "-q", home], check=True)
+            (home / ".gitignore").write_text("node_modules/\n")
+            package = home / "node_modules" / "package"
+            build = package / "build"
+            sibling = package / "package.json"
+            other = home / "node_modules" / "other" / "build"
+            for directory in (build, other):
+                directory.mkdir(parents=True)
+                (directory / "object").write_bytes(b"data")
+            sibling.write_text("{}")
+            actions = dict(cleanup.build_actions(home.stat().st_dev))
+            self.assertTrue(actions[f"ignored build directory {build}"](1, 10**18))
+            self.assertFalse(build.exists())
+            self.assertTrue(sibling.exists())
+            self.assertTrue((other / "object").exists())
 
     @unittest.skipUnless(shutil.which("git") and shutil.which("fd"), "needs Git and fd")
     def test_build_rechecks_edits_index_ignore_rules_and_mounts(self):
