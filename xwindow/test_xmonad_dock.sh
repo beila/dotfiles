@@ -159,7 +159,39 @@ if "${tag_search[@]}" "$tag_name" >/dev/null; then
     exit 1
 fi
 set_ghostty_title "[cvim] ~/src/nvim"
-timeout 5 "${tag_search[@]}" --sync "$tag_name" >/dev/null
+GHOSTTY_TAG=$(timeout 5 "${tag_search[@]}" --sync "$tag_name")
+
+tag_pixels() {
+    xwd -silent -id "$GHOSTTY_TAG" | cksum
+}
+
+wait_for_tag_repaint() {
+    local previous_pixels=$1
+    local pixels
+    for _ in $(seq 1 50); do
+        pixels=$(tag_pixels) || return 1
+        if [[ "$pixels" != "$previous_pixels" ]]; then
+            printf '%s\n' "$pixels"
+            return
+        fi
+        sleep 0.05
+    done
+    return 1
+}
+
+sleep 0.2
+prompt_pixels=$(tag_pixels)
+set_ghostty_title "[cvim] 한글"
+hangul_pixels=$(wait_for_tag_repaint "$prompt_pixels") || {
+    echo "FAIL: the Ghostty tag did not render the new title"
+    exit 1
+}
+set_ghostty_title "[cvim] 글한"
+wait_for_tag_repaint "$hangul_pixels" >/dev/null || {
+    echo "FAIL: the Ghostty tag renders different Hangul as the same glyphs"
+    exit 1
+}
+
 kill "$GHOSTTY_PID"
 wait "$GHOSTTY_PID" 2>/dev/null || true
 GHOSTTY_PID=

@@ -96,10 +96,10 @@ windowTagEventHook _ = return (All True)
 
 tagFontName :: TagMetrics -> String
 tagFontName metrics =
-    "xft:JetBrainsMono Nerd Font:size="
-        ++ show (tmFont metrics)
-        ++ ":dpi="
-        ++ show (tmDpi metrics)
+    "xft:" ++ L.intercalate "," (map fontPattern ["JetBrainsMono Nerd Font", "LXGW WenKai Mono"])
+  where
+    fontPattern family =
+        family ++ ":size=" ++ show (tmFont metrics) ++ ":dpi=" ++ show (tmDpi metrics)
 
 tagHeight :: TagMetrics -> Dimension
 tagHeight = tmHeight
