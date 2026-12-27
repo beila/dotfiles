@@ -19,6 +19,8 @@ At eval time, reads `/etc/hostname` (FQDN and short form both tried) and exposes
 
 The Albert 35.2.0 package override adds `#include <QFileInfo>` to `filetypeicon.cpp` so the compiler can construct a `QFileInfo` object.
 
+The Anki 26.11 package override adds the `meteorjson` wheel to the offline build search path for `orjson` 3.13.0.
+
 Packages, the unfree predicate (albert, Sublime Merge, Vivaldi, and 8 nvim plugins reclassified upstream — see "Flake update watchdog" in `script/AGENTS.md`), the `copyq` daemon, and `dotfiles.schedule.jobs` declarations (see `schedule.nix`). `rclone` supports the one-way, explicitly invoked `bin/dropbox-get` downloader; there is no Dropbox daemon, timer, or background mount. Anki is nixGL-wrapped so its Qt/OpenGL initialization works when launched from the desktop environment on non-NixOS hosts. Home Manager also generates Albert-visible `HojinAnki`, `InsukAnki`, `HarenAnki`, and `IrunAnki` desktop entries with isolated bases under `$XDG_DATA_HOME/Anki2-{Hojin,Insuk,Haren,Irun}`; the package's default `Anki` entry and `$XDG_DATA_HOME/Anki2` base remain unchanged. Sublime Merge supplies the `smerge` command used by jj's default merge editor. The installed `jj` package is a serialized wrapper around `pkgs.jujutsu`; see `script/AGENTS.md`.
 
 `programs.direnv` and its `nix-direnv` integration are enabled so GUI-launched
@@ -85,6 +87,8 @@ Neovide 0.17.1 has a conditional source/vendor hash correction from upstream nix
 neovim (default editor, vi/vim aliases). hm-generated.lua approach: the module's `nvim/init.lua` output is disabled (`mkForce false`) and the nix-computed `programs.neovim.initLua` (lua paths, provider flags, sibling-module appends like `work-dotfiles/nvim-amazon.nix`) is written to `nvim/lua/hm-generated.lua` (gitignored) instead; the git-tracked `nvim.configsymlink/init.lua` loads it via `pcall(require, 'hm-generated')` at the top. Dev tool packages (LSPs, linters, formatters, DAP deps), rustaceanvim. See `nvim.configsymlink/AGENTS.md`.
 
 The `clang-tools` package is installed through a small `symlinkJoin` wrapper package. LLVM 21's generated launchers declare `#!/bin/sh` while using Bash-only syntax; on non-NixOS hosts where `/bin/sh` is `dash`, the wrapper package routes those launchers through Nix's Bash without rebuilding LLVM. This covers command-line `clang-format`/`jj fix` and Neovim's `clangd`.
+
+The `cmake-format` 0.6.13 and `cmake-lint` 1.4.3 overrides set the derivations' `pname` values to `cmakelang` and `cmakelint` to match the Python package metadata. Nix checks these names during the build.
 
 ## picom.nix
 

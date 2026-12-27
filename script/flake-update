@@ -126,18 +126,20 @@ if ! LOG_NOTIFY_MODE=never "$DOTFILES_ROOT/bin/disk-cleanup" --reserve --path "$
     exit 1
 fi
 if ! home-manager build --impure --flake . 2>"$err"; then
-    # Prefer the underlying error over a dependency failure.
+    # Use the first build failure when the log has no specific error.
     summary=$(awk '
         {
             line = $0
             sub(/^[[:space:]]*>[[:space:]]*/, "", line)
             sub(/^[[:space:]]*/, "", line)
-            if (line ~ /^([[:alnum:]_.]*(Error|Exception)|fatal error|error(\[[^]]+\])?): /) {
-                if (line ~ /^error: (Cannot build |builder for |[0-9]+ dependencies |[0-9]+ dependency )/) {
+            if (line ~ /^error: (Cannot build |builder for |[0-9]+ dependenc(y|ies) )/) {
+                if (fallback == "") {
                     fallback = line
-                } else if (reason == "") {
-                    reason = line
                 }
+            } else if (reason == "" &&
+                       (line ~ /^([[:alnum:]_.]*(Error|Exception)|fatal error|error(\[[^]]+\])?): / ||
+                        line ~ /^No package metadata was found for /)) {
+                reason = line
             }
         }
         END {

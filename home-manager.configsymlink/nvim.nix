@@ -2,6 +2,15 @@
 
 let
   _vim-vint = pkgs.vim-vint.overrideAttrs (_: { doCheck = false; doInstallCheck = false; });
+  # Match the names in the Python package metadata.
+  _cmake-format =
+    if pkgs.cmake-format.pname == "cmake-format" && pkgs.cmake-format.version == "0.6.13"
+    then pkgs.cmake-format.overrideAttrs (_: { pname = "cmakelang"; })
+    else pkgs.cmake-format;
+  _cmake-lint =
+    if pkgs.cmake-lint.pname == "cmake-lint" && pkgs.cmake-lint.version == "1.4.3"
+    then pkgs.cmake-lint.overrideAttrs (_: { pname = "cmakelint"; })
+    else pkgs.cmake-lint;
   # LLVM 21's wrappers contain Bash syntax but declare /bin/sh. Avoid
   # rebuilding LLVM by wrapping only those launchers through Nix's Bash.
   _clang-tools = pkgs.symlinkJoin {
@@ -143,8 +152,8 @@ in
 
     # cmake
     neocmakelsp                        # cmake       LSP        my-cmake.lua (neocmake)
-    cmake-lint                         # cmake       linter     my-cmake.lua
-    cmake-format                       # cmake       formatter  my-cmake.lua
+    _cmake-lint                        # cmake       linter     my-cmake.lua
+    _cmake-format                      # cmake       formatter  my-cmake.lua
 
     # docker
     dockerfile-language-server          # docker      LSP        my-docker.lua (dockerls)

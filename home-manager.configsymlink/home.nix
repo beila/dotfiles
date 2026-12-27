@@ -34,7 +34,19 @@ let
         '';
       })
     else pkgs.albert;
-  anki = config.lib.nixGL.wrap pkgs.anki;
+  ankiPython = pkgs.anki.python.pkgs;
+  # Include the wheel that orjson needs during the offline build.
+  ankiPackage = pkgs.anki.overrideAttrs (old: pkgs.lib.optionalAttrs
+    (old.version == "26.11" && ankiPython.orjson.version == "3.13.0")
+    {
+      env = old.env // {
+        UV_FIND_LINKS = "${pkgs.symlinkJoin {
+          name = "anki-uv-wheels";
+          paths = [ old.env.UV_FIND_LINKS ankiPython.meteorjson.dist ];
+        }}";
+      };
+    });
+  anki = config.lib.nixGL.wrap ankiPackage;
   vivaldi = pkgs.vivaldi.override {
     proprietaryCodecs = true;
     # The immutable Nix store cannot provide Chromium's root-owned SUID helper.

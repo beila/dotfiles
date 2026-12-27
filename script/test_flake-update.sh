@@ -112,6 +112,22 @@ error: Cannot build '/nix/store/example-home-manager-generation.drv'.
 ERROR
             exit 1
             ;;
+        metadata-fail|builder-fail)
+            cat >&2 <<'ERROR'
+error: Cannot build '/nix/store/example-cmake-format.drv'.
+       Reason: builder failed with exit code 1.
+       Last log lines:
+       > Executing pythonMetadataCheckPhase
+ERROR
+            if [ "$mode" = metadata-fail ]; then
+                echo '       > No package metadata was found for cmake-format' >&2
+            fi
+            cat >&2 <<'ERROR'
+error: Cannot build '/nix/store/example-home-manager-generation.drv'.
+       Reason: 1 dependency failed.
+ERROR
+            exit 1
+            ;;
     esac
 fi
 if [ "$1" = "news" ]; then
@@ -330,6 +346,22 @@ rc=$(run_under_test)
 check "reserve failure exits 1" "1" "$rc"
 check_grep "alert includes the cleanup failure" 'Home Manager build skipped.*Free-space target missed' "$(log_file)"
 check_nogrep "build was skipped" 'home-manager build FAILED' "$(log_file)"
+
+echo
+echo "=== Test 16: package metadata error appears in the alert ==="
+reset_fixtures; set_nix ok; set_hm metadata-fail
+NOTIFY_MOCK_FILE="$TMPDIR/metadata-notifications.log"
+rc=$(LOG_NOTIFY_MODE=always LOG_NOTIFY_WAIT=1 NOTIFY_BACKEND=mock \
+    NOTIFY_MOCK_FILE="$NOTIFY_MOCK_FILE" run_under_test)
+check "metadata check failure exits 1" "1" "$rc"
+check_grep "alert names the missing metadata" 'Reason: No package metadata was found for cmake-format' "$NOTIFY_MOCK_FILE"
+
+echo
+echo "=== Test 17: generic build failure names the first failed derivation ==="
+reset_fixtures; set_nix ok; set_hm builder-fail
+rc=$(run_under_test)
+check "generic build failure exits 1" "1" "$rc"
+check_grep "alert names the first failed derivation" '\[ERROR\].*Reason: Cannot build .*example-cmake-format.drv' "$(log_file)"
 
 pass=$(cat "$PASS_FILE")
 fail=$(cat "$FAIL_FILE")
