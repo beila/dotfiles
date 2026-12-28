@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Open an Electra file or folder in the workstation browser."""
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from clipboard_bridge import open_web_url
+from jc_preview import persistent_forward, shell_owner
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", nargs="?", help="path relative to the Electra home directory")
+    args = parser.parse_args()
+
+    owner = shell_owner()
+    if owner is None:
+        parser.exit(1, "jc-open: run inside a local Linux zmx session\n")
+
+    connector = Path(__file__).resolve().parents[1] / "work-dotfiles/recurse-brazil/connect-c"
+    command = [connector, "jc-preview", "--target", "files"]
+    if args.file is not None:
+        command.extend(["--", args.file])
+    result = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        sys.exit(result.returncode)
+
+    try:
+        port, suffix = json.loads(result.stdout.strip().rsplit("\n", 1)[-1])
+    except (TypeError, ValueError) as error:
+        raise RuntimeError("Electra returned an invalid file browser target") from error
+    if (
+        type(port) is not int
+        or not 1 <= port <= 65535
+        or not isinstance(suffix, str)
+        or not suffix.startswith("/")
+    ):
+        raise RuntimeError("Electra returned an invalid file browser target")
+
+    local_port = persistent_forward("c", owner, port)
+    url = f"http://127.0.0.1:{local_port}{suffix}"
+    print(url, flush=True)
+    open_web_url(url.encode("utf-8"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"jc-open: {error}")

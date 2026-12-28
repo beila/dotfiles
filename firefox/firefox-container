@@ -8,7 +8,7 @@ readonly launcher="${my_dir}/launcher.sh"
 # Following regex is based on https://www.rfc-editor.org/rfc/rfc3986#appendix-B with
 # additional sub-expressions to split authority into userinfo, host and port
 #
-readonly URI_REGEX='^(([^:/?#]+):)?(//((([^:/?#]+)@)?([^:/?#]+)(:([0-9]+))?))?(/([^?#]*))?(\?([^#]*))?(#(.*))?'
+readonly URI_REGEX='^(([^:/?#]+):)?(//((([^:/?#]+)@)?(\[[^]]+\]|[^:/?#]+)(:([0-9]+))?))?(/([^?#]*))?(\?([^#]*))?(#(.*))?'
 #                    ↑↑            ↑  ↑↑↑            ↑         ↑ ↑            ↑ ↑         ↑  ↑        ↑ ↑
 #                    |2 scheme     |  ||6 userinfo   7 host    | 9 port       | 11 rpath  |  13 query | 15 fragment
 #                    1 scheme:     |  |5 userinfo@             8 :…           10 path     12 ?…       14 #…
@@ -21,14 +21,18 @@ readonly URI_REGEX='^(([^:/?#]+):)?(//((([^:/?#]+)@)?([^:/?#]+)(:([0-9]+))?))?(/
 #                         10 path     
 
 parse_host () {
-    [[ "$@" =~ $URI_REGEX ]] && echo "${BASH_REMATCH[7]}"
+    [[ "$1" =~ $URI_REGEX ]] || return
+    local host=${BASH_REMATCH[7],,}
+    host=${host#\[}
+    host=${host%\]}
+    printf '%s\n' "${host%.}"
 }
 
-parse_main_domain() {
-    awk -v host=$(parse_host "$@") '
-        /^[:space:]*$/ {next}
+container_name() {
+    awk -v host="$(parse_host "$1")" '
+        /^[[:space:]]*(\/\/|$)/ {next}
         {
-            sub(/[:space:]*\/\/.*$/, "")    # remove // comments
+            sub(/[[:space:]]*\/\/.*$/, "")
             pattern="\\." $0 "$"
             if (match(host, pattern) && length($0) > best_len) {
                 best_len=length($0)
@@ -40,9 +44,11 @@ parse_main_domain() {
                 sub_domain=substr(host, 1, best_rstart - 1)
                 n=split(sub_domain, parts, "\\.")
                 print parts[n]
+            } else {
+                print host
             }
         }
-    ' ${my_dir}/publicsuffix/list/public_suffix_list.dat
+    ' "$my_dir/publicsuffix/list/public_suffix_list.dat"
 }
 
 # https://emmer.dev/blog/hash-a-string-to-a-number-in-bash/
@@ -65,7 +71,7 @@ icons=(--fingerprint --briefcase --dollar --cart --circle --gift --vacation --fo
 bypass_options=(-n --name "${colors[@]}" "${icons[@]}")
 for a in "$@"
 do
-    if [[ " ${bypass_options[@]} " =~ " $a " || "$a" = "--name=*" ]]
+    if [[ " ${bypass_options[@]} " =~ " $a " || $a == --name=* ]]
     then
         exec "$launcher" "$@"
     fi
@@ -78,10 +84,10 @@ do
     then
         na+=("$a")
     else
-        name="$(parse_main_domain "$a")"
-        color_index=$(( $(stringsum $name) % ${#colors} ))
-        icon_index=$(( $(stringsum $name shasum) % ${#icons} ))
-        na+=("$a" ${name:+-n} ${name} ${colors[$color_index]} ${icons[$icon_index]})
+        name="$(container_name "$a")"
+        color_index=$(( $(stringsum "$name") % ${#colors} ))
+        icon_index=$(( $(stringsum "$name" shasum) % ${#icons} ))
+        na+=("$a" ${name:+-n} ${name:+"$name"} ${colors[$color_index]} ${icons[$icon_index]})
     fi
 done
 

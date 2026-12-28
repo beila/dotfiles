@@ -21,3 +21,7 @@ x-scheme-handler/https=google-chrome.desktop
 x-scheme-handler/http=google-chrome.desktop
 x-scheme-handler/https=google-chrome.desktop
 ```
+
+The Firefox container launcher uses the main domain for DNS names with a
+public suffix and the hostname for addresses like `127.0.0.1` or `localhost`.
+URLs on different ports of the same host share a container.

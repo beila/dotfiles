@@ -126,7 +126,9 @@ See `xwindow/AGENTS.md`.
 
 ## xdg.nix
 
-firefox-container desktop entry + mimeapps.
+The `firefox-container` desktop entry handles HTTP and HTTPS links. Its
+launcher derives the container name from the domain or hostname so loopback
+previews on different ports share the same container.
 
 ## zmx.nix
 
