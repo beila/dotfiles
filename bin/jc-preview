@@ -2,25 +2,48 @@
 """Forward a remote loopback service and print its URL for workstation Firefox."""
 
 import argparse
+import os
 import sys
+from pathlib import Path
+from urllib.parse import quote
 
 from clipboard_bridge import remote_socket, request_operation
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", nargs="?", help="remote TCP port, or 'port' for the session's default")
+    parser.add_argument("service", nargs="?", help="remote TCP port, 'port' for the default, or 'files'")
+    parser.add_argument("file", nargs="?", help="path within the remote home directory for 'files'")
     args = parser.parse_args()
+    if args.file is not None and args.service != "files":
+        parser.error("a file path requires 'jc-preview files'")
     path = remote_socket()
     if not path:
         parser.exit(1, "jc-preview: run inside a remote jc session\n")
     default_port = 20000 + int(path.stem[:8], 16) % 12000
     if args.service == "port":
         print(default_port)
+        return
+    if args.service == "files":
+        home = Path.home().resolve()
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+        port_file = config / "jc-files/port"
+        if not port_file.is_file():
+            parser.exit(1, "jc-preview: the home file browser is not configured on this host\n")
+        port = port_file.read_text(encoding="ascii").strip()
+        target = Path(args.file).expanduser().resolve(strict=True) if args.file is not None else home
+        if not target.is_relative_to(home):
+            parser.exit(1, "jc-preview: choose a path inside the remote home directory\n")
+        suffix = "/" if target == home else "/" + quote(target.relative_to(home).as_posix())
+        if target != home and target.is_dir():
+            suffix += "/"
+        elif target.is_file() and target.suffix.lower() == ".md":
+            suffix += "?v"
     else:
         port = str(default_port) if args.service is None else args.service
-        url = request_operation(path, b"F", port.encode())
-        print(url.decode("ascii"))
+        suffix = ""
+    url = request_operation(path, b"F", port.encode()).decode("ascii")
+    print(url.rstrip("/") + suffix if suffix else url)
 
 
 if __name__ == "__main__":

@@ -174,6 +174,17 @@ forwards that port and prints its URL. Both ends use IPv4 loopback. The URL
 contains the workstation port, which can differ when a port is busy or Firefox
 restricts low ports.
 
+On Electra, `~/.dotfiles/bin/jc-preview files` prints the URL for the remote
+home directory listing. Pass a file or directory to link to it directly, such
+as `jc-preview files README.md` or `jc-preview files dist/index.html`. Relative
+paths start in the current directory. Markdown links open the viewer, which
+checks for file changes every three seconds while the tab is visible.
+Use the printed URL in the agent response. The Electra Home Manager cron job
+keeps the authenticated file browser running when the agent exits. It has
+read-only access. The login name is `preview`. From a remote `jc` shell, run
+`~/.dotfiles/bin/clipboard-bridge copy ~/.local/state/jc-files/password` to
+copy the login password to the workstation clipboard.
+
 On Linux, the workstation reserves each preview port until the local zmx
 shell exits. Detaching, losing SSH, or running `jc` again in that shell
 keeps the same URL for every requested port. The listener opens an SSH
