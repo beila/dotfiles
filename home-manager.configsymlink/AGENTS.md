@@ -21,6 +21,8 @@ The Albert 35.2.0 package override adds `#include <QFileInfo>` to `filetypeicon.
 
 The Anki 26.11 package override adds the `meteorjson` wheel to the offline build search path for `orjson` 3.13.0.
 
+In Glow's document view, `h` scrolls left and `l` scrolls right. The package override lets the viewer handle `h`. `Esc` and the left arrow return to the file list.
+
 Packages, the unfree predicate (albert, Sublime Merge, Vivaldi, and 8 nvim plugins reclassified upstream — see "Flake update watchdog" in `script/AGENTS.md`), the `copyq` daemon, and `dotfiles.schedule.jobs` declarations (see `schedule.nix`). `rclone` supports the one-way, explicitly invoked `bin/dropbox-get` downloader; there is no Dropbox daemon, timer, or background mount. Anki is nixGL-wrapped so its Qt/OpenGL initialization works when launched from the desktop environment on non-NixOS hosts. Home Manager also generates Albert-visible `HojinAnki`, `InsukAnki`, `HarenAnki`, and `IrunAnki` desktop entries with isolated bases under `$XDG_DATA_HOME/Anki2-{Hojin,Insuk,Haren,Irun}`; the package's default `Anki` entry and `$XDG_DATA_HOME/Anki2` base remain unchanged. Sublime Merge supplies the `smerge` command used by jj's default merge editor. The installed `jj` package is a serialized wrapper around `pkgs.jujutsu`; see `script/AGENTS.md`.
 
 `programs.direnv` and its `nix-direnv` integration are enabled so GUI-launched

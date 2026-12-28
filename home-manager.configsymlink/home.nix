@@ -47,6 +47,13 @@ let
       };
     });
   anki = config.lib.nixGL.wrap ankiPackage;
+  glow = pkgs.glow.overrideAttrs (old: {
+    # Let the document viewport handle h for horizontal scrolling.
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace ui/ui.go \
+        --replace-fail 'case "left", "h", "delete":' 'case "left", "delete":'
+    '';
+  });
   vivaldi = pkgs.vivaldi.override {
     proprietaryCodecs = true;
     # The immutable Nix store cannot provide Chromium's root-owned SUID helper.
@@ -110,7 +117,7 @@ in
     pkgs.git
     (config.lib.nixGL.wrap pkgs.ghostty)
     pkgs.ghostty.terminfo
-    pkgs.glow # terminal markdown renderer
+    glow # terminal markdown renderer
     pkgs.gnumake # `make` needed by bb
     pkgs.hishtory
     pkgs.jetbrains-mono # For OSD popups
