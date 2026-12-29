@@ -22,12 +22,27 @@ printf '/dev/home 100000000 1 50000000 1%% /home\n'
 MOCK
 chmod +x "$TMP/bin/df"
 
+REAL_AWK=$(type -P awk)
+cat > "$TMP/bin/awk" <<'MOCK'
+#!/usr/bin/env bash
+case "${*: -1}" in
+    /proc/meminfo) fixture=${SYSMON_TEST_MEMINFO_FILE:-} ;;
+    /proc/pressure/memory) fixture=${SYSMON_TEST_MEM_PSI_FILE:-} ;;
+esac
+if [[ -n ${fixture:-} ]]; then
+    set -- "${@:1:$#-1}" "$fixture"
+fi
+exec "$SYSMON_TEST_REAL_AWK" "$@"
+MOCK
+chmod +x "$TMP/bin/awk"
+
 run_sample() {
     local state=$1 sequence=$2
     local state_dir="$TMP/$sequence"
     mkdir -p "$state_dir"
     printf '%s\n' "$state" > "$TMP/connectivity"
     PATH="$TMP/bin:$PATH" \
+        SYSMON_TEST_REAL_AWK="$REAL_AWK" \
         SYSMON_TEST_CONNECTIVITY_FILE="$TMP/connectivity" \
         SYSMON_STATE_DIR="$state_dir" \
         SYSMON_HIST="$state_dir/history" \
@@ -84,6 +99,31 @@ if [[ $memory != *"$green$yellow$yellow$red"* ]]; then
     printf 'Memory must turn yellow at 90%% and red at 95%%.\n' >&2
     exit 1
 fi
+
+check_memory_stalls() {
+    local ram=$1 stalls=$2 color=$3 glyph=$4 tip=$5
+    local sample graph
+    printf 'MemTotal: 1000000 kB\nMemAvailable: %d kB\nSwapTotal: 1024000 kB\nSwapFree: 0 kB\n' \
+        "$(( (100 - ram) * 10000 ))" > "$TMP/meminfo"
+    printf 'some avg10=25.00 avg60=25.00 avg300=25.00 total=12345\nfull avg10=20.00 avg60=%s avg300=8.00 total=12345\n' \
+        "$stalls" > "$TMP/memory-pressure"
+    sample=$(SYSMON_TEST_MEMINFO_FILE="$TMP/meminfo" SYSMON_TEST_MEM_PSI_FILE="$TMP/memory-pressure" \
+        run_sample full "pressure-$ram-$stalls")
+    graph=${sample#*🧊}
+    graph=${graph%%💽*}
+    if [[ $graph != *"<span color='$color'>$glyph</span>"* ||
+          $sample != *"Mem:  $ram%"* || $sample != *"Mem stalls (full, 60s): $tip"* ]]; then
+        printf 'Expected memory color %s with %s%% RAM and %s PSI.\n' "$color" "$ram" "$tip" >&2
+        exit 1
+    fi
+}
+
+check_memory_stalls 80 0.99 '#50fa7b' ⢠ 0.99%
+check_memory_stalls 80 1.00 '#f1fa8c' ⢰ 1.00%
+check_memory_stalls 80 4.99 '#f1fa8c' ⢰ 4.99%
+check_memory_stalls 80 5.00 '#ff5555' ⢸ 5.00%
+check_memory_stalls 95 0.00 '#ff5555' ⢸ 0.00%
+check_memory_stalls 80 n/a '#50fa7b' ⢠ n/a
 
 # Disk space: the graph appears only while free space is below 1 GiB.
 plenty=$(run_sample full disk-plenty)

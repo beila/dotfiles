@@ -20,6 +20,10 @@ LEN=$(( CELLS * 2 ))  # 30 samples × 20s = 10 minutes
 # A single saturated CPU is easy to miss in the package-wide average. Mark
 # logical CPUs that stay this busy across one full polling interval.
 CORE_WARN_PCT=80
+MEM_YELLOW_PCT=90
+MEM_RED_PCT=95
+MEM_STALL_YELLOW_PCT=1
+MEM_STALL_RED_PCT=5
 NO_DATA=-1
 # Old -2 values include limited connectivity. They render as missing samples.
 NET_OFFLINE=-3
@@ -46,8 +50,8 @@ BRAILLE_RIGHT_BITS=(0 0x80 0xA0 0xB0 0xB8)
 height() {
     local pct=$1 metric=${2:-} yellow=63 red=88
     if [[ $metric == mem ]]; then
-        yellow=90
-        red=95
+        yellow=$MEM_YELLOW_PCT
+        red=$MEM_RED_PCT
     fi
 
     if   (( pct < 0 )); then echo 0
@@ -176,7 +180,23 @@ push_hist iow "$iow"
 # --- Memory ---
 read -r memtotal memavail < <(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{print t,a}' /proc/meminfo)
 mem=$(( (memtotal-memavail)*100/memtotal ))
-push_hist mem "$mem"
+mem_stalls=$(LC_ALL=C awk '$1 == "full" && $3 ~ /^avg60=[0-9]+\.[0-9][0-9]$/ {
+    print substr($3, 7)
+    exit
+}' /proc/pressure/memory 2>/dev/null)
+mem_stalls_tip=n/a
+mem_sample=$mem
+if [[ -n $mem_stalls ]]; then
+    mem_stalls_tip="$mem_stalls%"
+    stalls_pct=$(( 10#${mem_stalls%%.*} ))
+    # Raise the sample to the height for the pressure warning.
+    if (( stalls_pct >= MEM_STALL_RED_PCT && mem_sample < MEM_RED_PCT )); then
+        mem_sample=$MEM_RED_PCT
+    elif (( stalls_pct >= MEM_STALL_YELLOW_PCT && mem_sample < MEM_YELLOW_PCT )); then
+        mem_sample=$MEM_YELLOW_PCT
+    fi
+fi
+push_hist mem "$mem_sample"
 
 # --- Network ---
 iface=$(awk '$2=="00000000"{print $1; exit}' /proc/net/route)
@@ -326,10 +346,11 @@ fan_tip="n/a";  (( fan_rpm >= 0 )) && fan_tip="${fan_rpm} RPM"
 
 disk_tip="n/a"; [[ $disk_free_kb =~ ^[0-9]+$ ]] && disk_tip="$(hr $(( disk_free_kb * 1024 ))) free (/ and \$HOME)"
 
-printf -v tip "CPU:  %s%%  (load: %s)\n%s\nMem:  %s%% (%s/%s MB)\nIO:   %s%% iowait\nNet:  %s ↓%s/s ↑%s/s\nTemp: %s\nFan:  %s\nSwap: %s/%s MB\nDisk: %s\nBat:  %s%% (%s)\nUp:   %s" \
+printf -v tip "CPU:  %s%%  (load: %s)\n%s\nMem:  %s%% (%s/%s MB)\nMem stalls (full, 60s): %s\nIO:   %s%% iowait\nNet:  %s ↓%s/s ↑%s/s\nTemp: %s\nFan:  %s\nSwap: %s/%s MB\nDisk: %s\nBat:  %s%% (%s)\nUp:   %s" \
     "$cpu" "$loadavg" \
     "$cores_tip" \
     "$mem" "$used_mb" "$total_mb" \
+    "$mem_stalls_tip" \
     "$iow" \
     "$net_status" \
     "$(hr $drx)" "$(hr $dtx)" \
