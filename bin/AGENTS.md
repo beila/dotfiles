@@ -185,14 +185,15 @@ read-only access. The login name is `preview`. From a remote `jc` shell, run
 `~/.dotfiles/bin/clipboard-bridge copy ~/.local/state/jc-files/password` to
 copy the login password to the workstation clipboard.
 
-From a local Linux zmx shell, `jc-open [PATH]` opens the listing, file, or
-Markdown viewer in the workstation browser. Omit `PATH` for Electra's home
-listing. Relative paths start in Electra's home directory. `jc-open` gets the
-file target through the existing one-shot `jc` connection and starts the
-loopback preview relay locally. The URL stays available until the local zmx
-shell exits.
+On the workstation, `jc-open [PATH]` opens the listing, file, or Markdown
+viewer at `http://127.0.0.1:23923/`. Omit `PATH` for Electra's home listing.
+Relative paths start in Electra's home directory. `jc-open` gets the file
+target through the one-shot `jc` connection. Workstation shells share the
+fixed loopback relay for the lifetime of the systemd user manager. The
+browser launcher runs in its own session so `logrun` can close its terminal
+without interrupting the launch.
 
-On Linux, the workstation reserves each preview port until the local zmx
+For `jc-preview` forwarded through `jc`, Linux reserves each port until the local zmx
 shell exits. Detaching, losing SSH, or running `jc` again in that shell
 keeps the same URL for every requested port. The listener opens an SSH
 connection to the host on demand and can serve requests after `jc` exits.

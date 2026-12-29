@@ -1,4 +1,4 @@
-"""Keep a workstation preview port open for the lifetime of its zmx shell."""
+"""Keep a workstation preview port open while its owner process runs."""
 
 import errno
 import fcntl
@@ -42,16 +42,18 @@ def shell_owner():
     return None
 
 
-def persistent_forward(host, owner, remote_port):
+def persistent_forward(host, owner, remote_port, *, fixed_port=None):
     pid, started = owner
     key = f"preview\0{pid}\0{started}\0{host}\0{remote_port}"
+    if fixed_port is not None:
+        key += f"\0fixed\0{fixed_port}"
     state = session_socket(key).with_suffix(".port")
     state.parent.mkdir(mode=0o700, exist_ok=True)
     with ExitStack() as stack:
         owner_fd = os.pidfd_open(pid)
         stack.callback(os.close, owner_fd)
         if process_stat(pid)[1] != started:
-            raise RuntimeError("the local jc shell has exited")
+            raise RuntimeError("the preview owner process has exited")
         # Serialize publication so another attachment can read the port immediately.
         directory = os.open(state.parent, os.O_RDONLY | os.O_DIRECTORY)
         stack.callback(os.close, directory)
@@ -65,11 +67,16 @@ def persistent_forward(host, owner, remote_port):
 
         listener = stack.enter_context(socket.socket())
         preferred = remote_port if remote_port >= 20000 else 20000 + remote_port
+        if fixed_port is not None:
+            preferred = fixed_port
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", preferred))
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 raise
+            if fixed_port is not None:
+                raise RuntimeError(f"local preview port {fixed_port} is already in use") from error
             listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]

@@ -134,7 +134,7 @@ def open_web_url(data):
         raise ValueError("expected an absolute HTTP or HTTPS URL")
     subprocess.run(
         ["gio", "open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=True,
+        stderr=subprocess.DEVNULL, start_new_session=True, timeout=TIMEOUT, check=True,
     )
 
 

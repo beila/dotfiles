@@ -3,12 +3,16 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 from clipboard_bridge import open_web_url
-from jc_preview import persistent_forward, shell_owner
+from jc_preview import persistent_forward, process_stat
+
+
+LOCAL_PORT = 23923
 
 
 def main():
@@ -16,9 +20,13 @@ def main():
     parser.add_argument("file", nargs="?", help="path relative to the Electra home directory")
     args = parser.parse_args()
 
-    owner = shell_owner()
-    if owner is None:
-        parser.exit(1, "jc-open: run inside a local Linux zmx session\n")
+    manager = int(subprocess.check_output(
+        ["systemctl", "show", "--property=MainPID", "--value", f"user@{os.getuid()}.service"],
+        text=True,
+    ))
+    if manager <= 1:
+        raise RuntimeError("the workstation systemd user manager is not running")
+    owner = manager, process_stat(manager)[1]
 
     connector = Path(__file__).resolve().parents[1] / "work-dotfiles/recurse-brazil/connect-c"
     command = [connector, "jc-preview", "--target", "files"]
@@ -40,7 +48,7 @@ def main():
     ):
         raise RuntimeError("Electra returned an invalid file browser target")
 
-    local_port = persistent_forward("c", owner, port)
+    local_port = persistent_forward("c", owner, port, fixed_port=LOCAL_PORT)
     url = f"http://127.0.0.1:{local_port}{suffix}"
     print(url, flush=True)
     open_web_url(url.encode("utf-8"))

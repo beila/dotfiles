@@ -40,6 +40,6 @@ if it exists. Follow its additional instructions for workplace tasks.
     - Short lookups and small edits can stay in the main session.
 13. **Share remote previews through `jc`.** When serving a preview for the user from a remote `jc` session, bind the server to `127.0.0.1`. Use `~/.dotfiles/bin/jc-preview port` to choose the server port, or use the port of an existing server.
     - On Electra, use `~/.dotfiles/bin/jc-preview files PATH` for an existing file, folder, or static preview inside the remote home directory. Pass the entry HTML file for a built site. The helper opens Markdown in the Markdown viewer. Give the user the printed URL. Omit `PATH` to share the home directory listing. Home Manager keeps the read-only file browser running independently of the agent.
-    - From a workstation zmx shell, run `jc-open [PATH]` to open a file or folder from Electra in the local browser. Relative paths start in Electra's home directory. Omit `PATH` to open the home listing.
+    - On the workstation, run `jc-open [PATH]` to open a file or folder from Electra in the local browser. It uses `http://127.0.0.1:23923/` across shells. Relative paths start in Electra's home directory. Omit `PATH` to open the home listing.
     - Run `~/.dotfiles/bin/jc-preview PORT` in that session and give the user the exact workstation URL it prints. Append the preview path if needed. On Linux, the URL stays available for the lifetime of the local zmx shell. Firefox can reload it when the remote host and server are reachable.
-    - A new local shell needs a new URL from the helper. If the helper fails, report the error.
+    - Use the URL printed by the current shell for a `jc-preview` tunnel. If the helper fails, report the error.
