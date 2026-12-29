@@ -180,16 +180,19 @@ as `jc-preview files README.md` or `jc-preview files dist/index.html`. Relative
 paths start in the current directory. Markdown links open the viewer, which
 checks for file changes every three seconds while the tab is visible.
 Use the printed URL in the agent response. The Electra Home Manager cron job
-keeps the authenticated file browser running when the agent exits. It has
-read-only access. The login name is `preview`. From a remote `jc` shell, run
+keeps the authenticated file browser running when the agent exits. The
+`preview` account can upload to `~/uploads`. Copyparty serves the rest of the
+home directory read-only. From a remote `jc` shell, run
 `~/.dotfiles/bin/clipboard-bridge copy ~/.local/state/jc-files/password` to
 copy the login password to the workstation clipboard.
 
 On the workstation, `jc-open [PATH]` opens the listing, file, or Markdown
 viewer at `http://127.0.0.1:23923/`. Omit `PATH` for Electra's home listing.
-Relative paths start in Electra's home directory. `jc-open` gets the file
-target through the one-shot `jc` connection. Workstation shells share the
-fixed loopback relay for the lifetime of the systemd user manager. The
+Relative paths start in Electra's home directory. Run `jc-open uploads/` to
+open the upload folder. Firefox reuses its session in the `127.0.0.1`
+container after the first sign-in. `jc-open` gets the file target through
+the one-shot `jc` connection. Workstation shells share the fixed loopback
+relay for the lifetime of the systemd user manager. The
 browser launcher runs in its own session so `logrun` can close its terminal
 without interrupting the launch.
 
