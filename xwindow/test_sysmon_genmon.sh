@@ -71,6 +71,20 @@ printf 'net -2 -2\n' > "$TMP/legacy/history"
 legacy=$(run_sample limited legacy)
 [[ $legacy != *"#ff79c6"* ]]
 
+# Use complete sample pairs at each threshold.
+mkdir -p "$TMP/memory"
+printf 'mem 89 89 90 90 94 94 95 95 -1\n' > "$TMP/memory/history"
+memory=$(run_sample full memory)
+memory=${memory#*🧊}
+memory=${memory%%💽*}
+green="<span color='#50fa7b'>⣤</span>"
+yellow="<span color='#f1fa8c'>⣶</span>"
+red="<span color='#ff5555'>⣿</span>"
+if [[ $memory != *"$green$yellow$yellow$red"* ]]; then
+    printf 'Memory must turn yellow at 90%% and red at 95%%.\n' >&2
+    exit 1
+fi
+
 # Disk space: the graph appears only while free space is below 1 GiB.
 plenty=$(run_sample full disk-plenty)
 [[ $plenty != *"🗄️"* ]]
@@ -87,4 +101,4 @@ disk_part=${low##*🗄️}
 recovered_disk=$(SYSMON_TEST_DISK_FREE_KB=$(( 2 * 1024 * 1024 )) run_sample full disk-low)
 [[ $recovered_disk != *"🗄️"* ]]
 
-printf 'sysmon connectivity and disk tests passed\n'
+printf 'sysmon connectivity, memory, and disk tests passed\n'

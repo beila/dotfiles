@@ -44,24 +44,22 @@ BRAILLE_RIGHT_BITS=(0 0x80 0xA0 0xB0 0xB8)
 # and renders as 0 dots; any real reading 0..100 renders at least 1 dot so
 # idle/trickle activity stays distinguishable from "no data".
 height() {
-    local pct=$1 idx
-    (( pct < 0 )) && { echo 0; return; }
-    (( pct > 100 )) && pct=100
-    idx=$(( (pct * 4 + 50) / 100 ))
-    (( idx == 0 )) && idx=1
-    echo "$idx"
+    local pct=$1 metric=${2:-} yellow=63 red=88
+    if [[ $metric == mem ]]; then
+        yellow=90
+        red=95
+    fi
+
+    if   (( pct < 0 )); then echo 0
+    elif (( pct < 38 )); then echo 1
+    elif (( pct < yellow )); then echo 2
+    elif (( pct < red )); then echo 3
+    else echo 4
+    fi
 }
 
-# Severity tier for one dot-height 0..4: 2=red, 1=yellow, 0=green.
-# Color is a pure function of the rendered dot height (NOT the raw percent), so
-# a given bar height always shows the same color — the 50/75 percent thresholds
-# the old version used fell inside height bands, splitting one height into two
-# colors (e.g. a 2-dot bar green below 50% but yellow above). Mapping (relaxed,
-# matches height()'s <37.5 / <62.5 / <87.5 / ≥87.5 bands):
-#   h1,h2 → green   h3 → yellow   h4 → red
-# inv=1 flips the scale (battery: a short bar is bad → red) by mirroring the
-# height (eff = 5-h). Height 0 (no data) maps to green so padding never colours
-# the panel.
+# Set the severity from the dot height so each height has the same color.
+# Invert the height for metrics such as battery charge.
 severity() {
     local h=$1 inv=${2:-0} eff
     (( h == 0 )) && { echo 0; return; }
@@ -75,9 +73,9 @@ severity() {
 
 # Render two samples in one Braille cell. An outage sets the color of the cell.
 color_pair() {
-    local l=$1 r=$2 inv=${3:-0}
+    local l=$1 r=$2 inv=${3:-0} metric=${4:-}
     local lh rh sl sr sev color glyph left_bits right_bits escaped
-    lh=$(height "$l"); rh=$(height "$r")
+    lh=$(height "$l" "$metric"); rh=$(height "$r" "$metric")
     sl=$(severity "$lh" "$inv"); sr=$(severity "$rh" "$inv")
     sev=$(( sl > sr ? sl : sr ))
     if (( l == NET_OFFLINE || r == NET_OFFLINE )); then
@@ -126,7 +124,7 @@ spark() {
     padded_arr+=( "${arr[@]}" )
     # Pair up adjacent samples into braille cells.
     for (( i=0; i<LEN; i+=2 )); do
-        out+=$(color_pair "${padded_arr[i]}" "${padded_arr[i+1]}" "$inv")
+        out+=$(color_pair "${padded_arr[i]}" "${padded_arr[i+1]}" "$inv" "$key")
     done
     # Wrap in a face that actually contains braille (U+2800-block) glyphs.
     # JetBrainsMono Nerd Font has no braille, so Pango falls back to a
