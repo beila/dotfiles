@@ -179,6 +179,7 @@ home directory listing. Pass a file or directory to link to it directly, such
 as `jc-preview files README.md` or `jc-preview files dist/index.html`. Relative
 paths start in the current directory. Markdown links open the viewer, which
 checks for file changes every three seconds while the tab is visible.
+Click an image name in the file list to open the image gallery.
 Use the printed URL in the agent response. The Electra Home Manager cron job
 keeps the authenticated file browser running when the agent exits. The
 `preview` account can upload to `~/uploads`. Copyparty serves the rest of the
