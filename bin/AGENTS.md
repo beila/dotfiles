@@ -179,7 +179,9 @@ home directory listing. Pass a file or directory to link to it directly, such
 as `jc-preview files README.md` or `jc-preview files dist/index.html`. Relative
 paths start in the current directory. Markdown links open the viewer, which
 checks for file changes every three seconds while the tab is visible.
-Click an image name in the file list to open the image gallery.
+In list or grid view, click a file to preview it and double-click to download
+the original. The click uses Copyparty's viewer for supported formats.
+Grid view generates image thumbnails on demand.
 The file browser uses the Drive Theme with its dark palette.
 Use the printed URL in the agent response. The Electra Home Manager cron job
 keeps the authenticated file browser running when the agent exits. The
