@@ -181,6 +181,9 @@ paths start in the current directory. Markdown links open the viewer, which
 checks for file changes every three seconds while the tab is visible.
 In list or grid view, click a file to preview it and double-click to download
 the original. The click uses Copyparty's viewer for supported formats.
+HTML files open as rendered pages.
+In list view, select a row by clicking its size or date. To select tiles in
+grid view, enable `multiselect` with `S`.
 Grid view generates image thumbnails on demand.
 The file browser uses the Drive Theme with its dark palette.
 Use the printed URL in the agent response. The Electra Home Manager cron job
