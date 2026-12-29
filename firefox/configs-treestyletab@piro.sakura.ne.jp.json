@@ -35,7 +35,7 @@
     337,
     338
   ],
-  "inheritContextualIdentityToTabsFromExternalMode": 2,
+  "inheritContextualIdentityToTabsFromExternalMode": 0,
   "insertDroppedTabsAt": -2,
   "insertNewChildAt": 0,
   "notifiedFeaturesVersion": 9,
